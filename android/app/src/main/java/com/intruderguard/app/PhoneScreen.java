@@ -22,6 +22,8 @@ class PhoneScreen extends Screen {
     private Button toggle;
     private LinearLayout segFacing, segQuality;
     private MjpegView preview;
+    private android.widget.ImageView local;
+    private TextView localCap, aiCap;
     private final Handler h = new Handler();
     private boolean ticking;
     private final Runnable tick = new Runnable() {
@@ -30,6 +32,22 @@ class PhoneScreen extends Screen {
             if (!ticking) return;
             refresh();
             h.postDelayed(this, 1000);
+        }
+    };
+    private final Runnable live = new Runnable() {                // on-screen preview straight from the camera, ~5 fps
+        @Override
+        public void run() {
+            if (!ticking) return;
+            android.graphics.Bitmap b = CameraService.lastFrame;
+            if (local != null && CameraService.running) {
+                if (b != null) local.setImageBitmap(b);
+                int l = CameraService.luma;
+                localCap.setText(b == null ? "Starting the camera..." : l >= 0 && l < 14
+                        ? "The camera image is almost black: it is covered, facing a dark spot, or has no light."
+                        : "Live from this phone's camera");
+                localCap.setTextColor(b != null && l >= 0 && l < 14 ? UI.AMBER : UI.MUTED);
+            }
+            h.postDelayed(this, 200);
         }
     };
 
@@ -76,6 +94,18 @@ class PhoneScreen extends Screen {
         hero.addView(hint, UI.lp(UI.MATCH, UI.WRAP, 0, 10, 0, 0));
         col.addView(hero, UI.lp(UI.MATCH, UI.WRAP, 0, 0, 0, 12));
 
+        local = new android.widget.ImageView(c);
+        local.setScaleType(android.widget.ImageView.ScaleType.FIT_CENTER);
+        local.setBackground(UI.shape(0xFF05080B, 14, UI.LINE));
+        local.setClipToOutline(true);
+        local.setVisibility(View.GONE);
+        localCap = UI.tv(c, "", 12, UI.MUTED, false);
+        localCap.setVisibility(View.GONE);
+        col.addView(local, UI.lp(UI.MATCH, 240, 0, 0, 0, 4));
+        col.addView(localCap, UI.lp(UI.MATCH, UI.WRAP, 4, 0, 0, 12));
+        aiCap = UI.tv(c, "What the AI sees (boxes and zones drawn by the server)", 12, UI.MUTED, false);
+        aiCap.setVisibility(View.GONE);
+        col.addView(aiCap, UI.lp(UI.MATCH, UI.WRAP, 4, 0, 0, 4));
         preview = new MjpegView(c);
         preview.setBackground(UI.shape(0xFF05080B, 14, UI.LINE));
         preview.setClipToOutline(true);
@@ -148,8 +178,13 @@ class PhoneScreen extends Screen {
             stats.setText(CameraService.status.startsWith("Camera error") ? CameraService.status : "Tap Start to use this phone as camera '" + Store.deviceName() + "'.");
             preview.setVisibility(View.GONE);
             preview.stopPlay();
+            local.setVisibility(View.GONE);
+            localCap.setVisibility(View.GONE);
+            aiCap.setVisibility(View.GONE);
             return;
         }
+        local.setVisibility(View.VISIBLE);
+        localCap.setVisibility(View.VISIBLE);
         boolean ok = "Streaming".equals(CameraService.status);
         state.setText(ok ? "Streaming live" : CameraService.status);
         stats.setText(ok ? String.format("%.1f fps  |  %d KB/s  |  %d frames sent  |  as '%s'", CameraService.fps, CameraService.kbps, CameraService.frames, Store.deviceName())
@@ -161,6 +196,7 @@ class PhoneScreen extends Screen {
         for (int i = 0; cams != null && i < cams.length(); i++) if (Store.deviceName().equals(cams.optJSONObject(i).optString("name"))) known = true;
         if (known) {
             preview.setVisibility(View.VISIBLE);
+            aiCap.setVisibility(View.VISIBLE);
             preview.play("/video/" + Net.enc(Store.deviceName()), 1);
         }
     }
@@ -169,12 +205,14 @@ class PhoneScreen extends Screen {
     void onShow() {
         ticking = true;
         h.post(tick);
+        h.post(live);
     }
 
     @Override
     void onHide() {
         ticking = false;
         h.removeCallbacks(tick);
+        h.removeCallbacks(live);
         if (preview != null) preview.stopPlay();
     }
 }

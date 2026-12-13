@@ -53,6 +53,7 @@ def main():
     ap.add_argument("--max-cameras", type=int, default=4)
     ap.add_argument("--login", action="store_true",
                     help="require an account (email + password) for everything: the console and the phone app")
+    ap.add_argument("--demo-clips", action="store_true", help="with --login: still offer the sample clips")
     ap.add_argument("--closed-signup", action="store_true", help="only the owner can add people (after the first account)")
     ap.add_argument("--data-dir", default=os.environ.get("DATA_DIR", "data"), help="where accounts.db lives (survives restarts)")
     ap.add_argument("--no-groq", action="store_true")
@@ -73,7 +74,8 @@ def main():
     mon = Monitor(cfg, allow_empty=True)
     login = a.login or bool(os.environ.get("REQUIRE_LOGIN"))
     accounts = Accounts(os.path.join(a.data_dir, "accounts.db"), allow_signup=not a.closed_signup) if login else None
-    app = DemoApp(mon, clips_dir=a.clips, public=a.public, admin_key=os.environ.get("ADMIN_KEY", ""),
+    # a login (production-style) service shows only real cameras; sample clips are for the open demo console
+    app = DemoApp(mon, clips_dir=("" if login and not a.demo_clips else a.clips), public=a.public, admin_key=os.environ.get("ADMIN_KEY", ""),
                   max_cameras=a.max_cameras, accounts=accounts, require_login=login)
     key = a.key or os.environ.get("PAIR_KEY")
     if key:

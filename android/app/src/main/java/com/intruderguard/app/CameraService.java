@@ -6,7 +6,10 @@ import android.app.Service;
 import android.content.Context;
 import android.content.Intent;
 import android.content.pm.ServiceInfo;
+import android.graphics.Bitmap;
+import android.graphics.BitmapFactory;
 import android.graphics.ImageFormat;
+import android.graphics.Matrix;
 import android.graphics.Rect;
 import android.graphics.SurfaceTexture;
 import android.graphics.YuvImage;
@@ -31,6 +34,9 @@ public class CameraService extends Service implements Camera.PreviewCallback {
     static volatile boolean running;
     static volatile String status = "Stopped";
     static volatile float fps;
+    static volatile Bitmap lastFrame;          // what this phone's camera sees right now (upright), for the on-screen preview
+    static volatile int luma = -1;             // 0..255 average brightness of the last frame: ~0 means covered / no light / no data
+    private long lastLocal;
     static volatile int kbps;
     static volatile long frames;
 
@@ -151,6 +157,25 @@ public class CameraService extends Service implements Camera.PreviewCallback {
                 ByteArrayOutputStream bos = new ByteArrayOutputStream();
                 new YuvImage(data, ImageFormat.NV21, w, h, null).compressToJpeg(new Rect(0, 0, w, h), jpegQ, bos);
                 byte[] jpg = bos.toByteArray();
+                long ln = System.currentTimeMillis();
+                if (ln - lastLocal > 200) {                       // local preview, independent of the network
+                    lastLocal = ln;
+                    long sum = 0;
+                    int n = 0;
+                    for (int i = 0; i < w * h && i < data.length; i += 97) {
+                        sum += data[i] & 0xFF;
+                        n++;
+                    }
+                    luma = n == 0 ? -1 : (int) (sum / n);
+                    BitmapFactory.Options o = new BitmapFactory.Options();
+                    o.inSampleSize = 2;
+                    Bitmap b = BitmapFactory.decodeByteArray(jpg, 0, jpg.length, o);
+                    if (b != null) {
+                        Matrix m = new Matrix();
+                        m.postRotate(rot);
+                        lastFrame = Bitmap.createBitmap(b, 0, 0, b.getWidth(), b.getHeight(), m, true);
+                    }
+                }
                 String[] err = new String[1];
                 int code = Net.push(jpg, rot, err);
                 if (code == 200) {
@@ -185,6 +210,8 @@ public class CameraService extends Service implements Camera.PreviewCallback {
     @Override
     public void onDestroy() {
         running = false;
+        lastFrame = null;
+        luma = -1;
         status = "Stopped";
         fps = 0;
         try {
