@@ -309,7 +309,9 @@ def make_handler(app: DemoApp):
                     st["user"] = app.accounts.public(u) if u is not None else None
                     st["login_required"] = app.require_login
                     if u is not None and u["role"] == "owner":
-                        st["pending_users"] = app.accounts.pending_count()
+                        pend = app.accounts.pending()
+                        st["pending_users"] = len(pend)
+                        st["pending"] = pend[-5:]
                     return self._json(st)
                 if path.startswith("/snap/"):
                     fn = os.path.basename(path[len("/snap/"):])

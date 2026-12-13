@@ -79,6 +79,7 @@ final class Hub {
             fails = 0;
             state = s;
             handleEvents(s);
+            handlePending(s);
             if (!connected) {
                 connected = true;
                 fireConn(true);
@@ -144,6 +145,20 @@ final class Hub {
             if (++sent <= 3) Notifier.alert(UI.app, ev);
         }
         Store.setLastEvent(Math.max(last, max));
+    }
+
+    /** Owner only: a notification for every new "wants to join" request (works with the app closed, via the background watcher). */
+    private static void handlePending(JSONObject s) {
+        JSONArray pend = s.optJSONArray("pending");
+        if (pend == null || !Store.notifyOn()) return;
+        long last = Store.lastPending(), max = last;
+        for (int i = 0; i < pend.length(); i++) {
+            JSONObject u = pend.optJSONObject(i);
+            long id = u.optLong("id");
+            if (id > last) Notifier.joinRequest(UI.app, u);
+            max = Math.max(max, id);
+        }
+        if (max != last) Store.setLastPending(max);
     }
 
     private static void rescan() {

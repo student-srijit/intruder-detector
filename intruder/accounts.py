@@ -100,6 +100,9 @@ class Accounts:
     def pending_count(self) -> int:
         return self._q("SELECT COUNT(*) FROM users WHERE status='pending'").fetchone()[0]
 
+    def pending(self) -> list:
+        return [dict(r) for r in self._q("SELECT id, name, email FROM users WHERE status='pending' ORDER BY id").fetchall()]
+
     def register(self, email: str, name: str, password: str, device: str = "") -> tuple[str, dict]:
         """Returns (token, user). The token is "" when the account must first be approved by the owner."""
         email = (email or "").strip().lower()

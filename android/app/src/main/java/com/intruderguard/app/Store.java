@@ -60,6 +60,8 @@ final class Store {
     static void setHighOnly(boolean v) { p.edit().putBoolean("highonly", v).apply(); }
     static boolean background() { return p.getBoolean("bg", true); }
     static void setBackground(boolean v) { p.edit().putBoolean("bg", v).apply(); }
+    static long lastPending() { return p.getLong("lastPending", 0); }
+    static void setLastPending(long v) { p.edit().putLong("lastPending", v).apply(); }
     static long lastEvent() { return p.getLong("lastEvent", 0); }
     static void setLastEvent(long v) { p.edit().putLong("lastEvent", v).apply(); }
 

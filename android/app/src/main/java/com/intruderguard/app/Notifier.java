@@ -17,6 +17,27 @@ final class Notifier {
         return PendingIntent.getActivity(c, req, i, PendingIntent.FLAG_UPDATE_CURRENT | PendingIntent.FLAG_IMMUTABLE);
     }
 
+    /** "<name> wants to join": tapping it opens Settings (tab 4) where the owner approves. */
+    static void joinRequest(Context c, JSONObject u) {
+        try {
+            if (Build.VERSION.SDK_INT >= 33 && c.checkSelfPermission("android.permission.POST_NOTIFICATIONS")
+                    != android.content.pm.PackageManager.PERMISSION_GRANTED) return;
+            NotificationManager nm = (NotificationManager) c.getSystemService(Context.NOTIFICATION_SERVICE);
+            Intent i = new Intent(c, MainActivity.class).setFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_CLEAR_TOP)
+                    .putExtra("tab", 4);
+            PendingIntent pi = PendingIntent.getActivity(c, 5000 + u.optInt("id"), i, PendingIntent.FLAG_UPDATE_CURRENT | PendingIntent.FLAG_IMMUTABLE);
+            Notification.Builder b = builder(c, GuardApp.CH_REQUESTS)
+                    .setSmallIcon(android.R.drawable.ic_menu_myplaces)
+                    .setContentTitle(u.optString("name") + " wants to join")
+                    .setContentText(u.optString("email") + "  |  tap to review and approve")
+                    .setContentIntent(pi)
+                    .setAutoCancel(true)
+                    .setPriority(Notification.PRIORITY_HIGH);
+            nm.notify(5000 + u.optInt("id"), b.build());
+        } catch (Exception ignored) {
+        }
+    }
+
     static Notification.Builder builder(Context c, String channel) {
         return Build.VERSION.SDK_INT >= 26 ? new Notification.Builder(c, channel) : new Notification.Builder(c);
     }
