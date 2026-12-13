@@ -83,13 +83,21 @@ One page with: live annotated video per camera, **draw restricted/watch zones wi
 events the AI **filtered out** (the false-alarm reduction), camera health, and Real / False-alarm review buttons.
 Only the PC running it can change things; everyone else on `--lan` is view-only. Secrets come from `.env`.
 
-### Phone app (APK): turn any Android phone into a camera
-`web/IntruderGuard.apk` (source in `android/`, plain Java, no dependencies). Run `python demo.py --lan`; it prints the laptop
-address and a pairing key. On the phone open `http://<laptop-ip>:8000/app`, install (allow "unknown sources"), type the
-address + key, tap **Use this phone as a camera**: the phone appears in the console by itself (frames go over Wi-Fi,
-~9 fps, with the key as a password). **Watch the console** opens the live page full screen. Rebuild: `cd android` then
-Gradle `assembleDebug` (needs the Android SDK), copy `app/build/outputs/apk/debug/app-debug.apk` to `web/IntruderGuard.apk`.
-Not tested on a physical phone yet. For rehearsals use `python demo.py --no-groq` to save the free AI quota.
+### Android app "Intruder Guard" 2.0 (APK): monitor + phone-as-camera
+`web/IntruderGuard.apk` (source in `android/`, plain Java, no dependencies). **No codes to type:** the app finds the
+server on your Wi-Fi by itself (or takes the `https://...trycloudflare.com` link you copied / tapped from the console page
+via "Open in the app"), fetches the pairing key automatically, remembers the server and reconnects on its own.
+- **Home**: all-clear / camera-offline status, stats (events, alerts, filtered by AI), live thumbnails, recent alerts.
+- **Alerts**: filterable list with snapshots and the AI verdict; tap for details and **Real / False alarm** feedback.
+- **Cameras**: live annotated video of every camera (zones + boxes), full-screen view, night mode, full web console.
+- **This phone**: stream this phone's camera (back/front, quality presets) as a camera of its own; keeps running with the
+  screen off (foreground service); the app shows you what the AI sees of it.
+- **Notifications**: push alert with the snapshot when the AI confirms a threat, also when the app is closed.
+Install: open `http://<laptop-ip>:8000/app` on the phone (start the server with `python demo.py --lan`; allow "unknown
+sources"), or use "Get the Android app" on the console page. Rebuild: `cd android`, Gradle `assembleDebug`, copy
+`app/build/outputs/apk/debug/app-debug.apk` to `web/IntruderGuard.apk`. Tested on an Android 16 emulator (connect, live
+video, alerts, notifications, phone-camera streaming); not yet on a physical phone. `--strict-pair` turns the automatic
+key hand-out off. For rehearsals use `python demo.py --no-groq` to save the free AI quota.
 
 **Cameras you can use**
 | Source | How |

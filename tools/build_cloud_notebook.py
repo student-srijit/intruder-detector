@@ -103,6 +103,11 @@ for name, vid in CLIPS.items():
     if not ok and os.path.exists(dst):
         os.remove(dst)
     print(("ok   " if ok else "FAIL ") + name)
+if not os.path.exists("web/IntruderGuard.apk"):          # lets judges download the Android app from the console page (/app)
+    subprocess.run(["curl", "-sL", "-m", "120", "-o", "web/IntruderGuard.apk",
+                    "https://github.com/student-srijit/intruder-detector/raw/main/web/IntruderGuard.apk"])
+    if os.path.exists("web/IntruderGuard.apk") and os.path.getsize("web/IntruderGuard.apk") < 100_000:
+        os.remove("web/IntruderGuard.apk")
 if not os.path.exists("cloudflared"):
     subprocess.run(["curl", "-sL", "-o", "cloudflared",
                     "https://github.com/cloudflare/cloudflared/releases/latest/download/cloudflared-linux-amd64"], check=True)

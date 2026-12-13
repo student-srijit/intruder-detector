@@ -50,6 +50,7 @@ class DemoApp:
         self.stopping = False
         self.pair_key = secrets.token_hex(3)      # the phone app must send this; printed by demo.py and shown to the host
         self.pair_host = ""
+        self.open_pair = public          # the phone app fetches the key from /api/pair (public or --lan); False = type it in
         self._adding: set = set()
         self._saved_zones: dict = {}
         if os.path.exists(zones_file):
@@ -243,6 +244,13 @@ def make_handler(app: DemoApp):
                 if path in ("/", "/index.html"):
                     with open(os.path.join(WEB_DIR, "index.html"), "rb") as f:
                         return self._send(200, f.read(), "text/html; charset=utf-8")
+                if path == "/api/info":            # lets the phone app recognise a server (LAN scan / typed link)
+                    return self._json({"app": "intruder-guard", "version": 2, "public": app.public,
+                                       "cameras": len(app.mon.runners)})
+                if path == "/api/pair":
+                    if not app.open_pair:
+                        return self._json({"error": "pairing key is not shared on this server"}, 403)
+                    return self._json({"key": app.pair_key})
                 if path == "/api/state":
                     return self._json(app.state(self._can_edit(), self._admin()))
                 if path.startswith("/snap/"):

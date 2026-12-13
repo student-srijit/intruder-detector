@@ -48,6 +48,7 @@ def main():
     ap.add_argument("--key", help="pairing key for the phone app (default: random each run)")
     ap.add_argument("--public", action="store_true",
                     help="cloud mode: bind 0.0.0.0, host identified by ADMIN_KEY, visitors limited to clips + own camera")
+    ap.add_argument("--strict-pair", action="store_true", help="do not hand the pairing key to the phone app automatically")
     ap.add_argument("--max-cameras", type=int, default=4)
     ap.add_argument("--no-groq", action="store_true")
     ap.add_argument("--no-browser", action="store_true")
@@ -72,6 +73,7 @@ def main():
         app.pair_key = key
     a.lan = True if a.lan or a.public or os.environ.get("INTRUDER_LAN") else a.lan
     app.pair_host = f"{lan_ip()}:{a.port}"
+    app.open_pair = (a.lan or a.public) and not a.strict_pair
     host = "0.0.0.0" if a.lan else "127.0.0.1"
     serve(app, host, a.port)
     url = f"http://127.0.0.1:{a.port}"

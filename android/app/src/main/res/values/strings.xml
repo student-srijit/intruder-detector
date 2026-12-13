@@ -1,0 +1,5 @@
+<resources>
+    <string name="app_name">Intruder Guard</string>
+    <!-- Optional: bake in a permanent server address (e.g. https://guard.example.com). Empty = find it on Wi-Fi / paste a link once. -->
+    <string name="default_server"></string>
+</resources>

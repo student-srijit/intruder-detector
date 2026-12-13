@@ -129,6 +129,8 @@ function renderTop(s) {
     el("span", {class: "chip", text: (String(sys.device).startsWith("cuda") ? "GPU " : "CPU ") + "- " + sys.model}),
     el("span", {class: "chip " + (sys.groq ? "ok" : "bad"), text: sys.groq ? "AI filter: " + sys.groq_model : "AI filter off (no Groq key)"}),
     el("span", {class: "chip " + (sys.telegram ? "ok" : "bad"), text: sys.telegram ? "Telegram alerts on" : "Telegram off (console only)"}),
+    /Android/i.test(navigator.userAgent) ? el("a", {class: "chip ok", href: "intruderguard://connect?url=" + encodeURIComponent(location.origin), text: "Open in the app"}) : null,
+    s.pair && s.pair.apk ? el("a", {class: "chip", href: "/app", text: "Get the Android app"}) : null,
     s.public && !s.admin ? el("button", {text: "Host login", onclick: () => {
       const k = prompt("Host key:"); if (k) { sessionStorage.setItem("adminKey", k); location.reload(); } }}) : null,
     s.public && s.admin ? el("span", {class: "chip ok", text: "host"}) : null,
