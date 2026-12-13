@@ -1,6 +1,9 @@
 package com.intruderguard.app;
 
 import android.app.Activity;
+import android.app.DownloadManager;
+import android.net.Uri;
+import android.os.Environment;
 import android.os.Bundle;
 import android.view.View;
 import android.widget.ImageView;
@@ -68,6 +71,15 @@ public class DetailActivity extends Activity {
             body.addView(aiCard, UI.lp(UI.MATCH, UI.WRAP, 0, 0, 0, 12));
         }
 
+        String clip = ev.optString("clip", ""), report = ev.optString("report", "");
+        boolean hasClip = !clip.isEmpty() && !"null".equals(clip), hasReport = !report.isEmpty() && !"null".equals(report);
+        if (hasClip || hasReport) {
+            LinearLayout ev2 = UI.hbox(this);
+            if (hasClip) ev2.addView(UI.ghost(this, "Watch the clip", v -> VideoActivity.open(this, clip)), UI.weight(1, 0, 0, hasReport ? 6 : 0, 0));
+            if (hasReport) ev2.addView(UI.ghost(this, "Incident report (PDF)", v -> downloadReport(report)), UI.weight(1, hasClip ? 6 : 0, 0, 0, 0));
+            body.addView(ev2, UI.lp(UI.MATCH, 50, 0, 0, 0, 12));
+        }
+
         body.addView(UI.tv(this, "Was this right?", 14, UI.MUTED, false), UI.lp(UI.MATCH, UI.WRAP, 0, 4, 0, 6));
         buttons = UI.hbox(this);
         buttons.addView(UI.ghost(this, "Real threat", v -> review("real")), UI.weight(1, 0, 0, 6, 0));
@@ -77,6 +89,22 @@ public class DetailActivity extends Activity {
         sv.addView(body);
         col.addView(sv, new LinearLayout.LayoutParams(UI.MATCH, 0, 1));
         setContentView(col);
+    }
+
+    /** The PDF report is downloaded by Android's download manager; tapping the "download complete" notification opens it. */
+    private void downloadReport(String path) {
+        try {
+            String file = "incident_" + ev.optLong("id") + ".pdf";
+            DownloadManager.Request r = new DownloadManager.Request(Uri.parse(Net.url(path)))
+                    .setTitle("Incident report #" + ev.optLong("id")).setMimeType("application/pdf")
+                    .setNotificationVisibility(DownloadManager.Request.VISIBILITY_VISIBLE_NOTIFY_COMPLETED);
+            if (android.os.Build.VERSION.SDK_INT >= 29) r.setDestinationInExternalPublicDir(Environment.DIRECTORY_DOWNLOADS, "IntruderGuard/" + file);
+            else r.setDestinationInExternalFilesDir(this, Environment.DIRECTORY_DOWNLOADS, file);
+            ((DownloadManager) getSystemService(DOWNLOAD_SERVICE)).enqueue(r);
+            Toast.makeText(this, "Downloading the report... tap the notification to open it.", Toast.LENGTH_LONG).show();
+        } catch (Exception e) {
+            Toast.makeText(this, "Could not download the report: " + e.getMessage(), Toast.LENGTH_LONG).show();
+        }
     }
 
     private void row(LinearLayout parent, String k, String v) {

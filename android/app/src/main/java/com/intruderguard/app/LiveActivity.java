@@ -1,6 +1,8 @@
 package com.intruderguard.app;
 
 import android.app.Activity;
+import android.app.AlertDialog;
+import android.widget.EditText;
 import android.content.Context;
 import android.content.Intent;
 import android.view.Gravity;
@@ -21,6 +23,9 @@ public class LiveActivity extends Activity implements Hub.Listener {
     private MjpegView video;
     private TextView info;
     private boolean night;
+    private JSONArray zones = new JSONArray();
+    private String recMode = "events";
+    private boolean canRecord = true;
 
     static void open(Context c, String name) { c.startActivity(new Intent(c, LiveActivity.class).putExtra("name", name)); }
 
@@ -51,11 +56,17 @@ public class LiveActivity extends Activity implements Hub.Listener {
         top.addView(t, UI.weight(1, 6, 0, 0, 0));
         f.addView(top, new FrameLayout.LayoutParams(UI.MATCH, UI.WRAP, Gravity.TOP));
 
-        LinearLayout bottom = UI.hbox(this);
+        LinearLayout bottom = UI.vbox(this);
         bottom.setPadding(UI.dp(16), UI.dp(12), UI.dp(16), UI.dp(16));
         bottom.setBackgroundColor(0x99000000);
-        bottom.addView(UI.ghost(this, "Night mode", v -> toggleNight()), UI.weight(1, 0, 0, 6, 0));
-        bottom.addView(UI.ghost(this, "Draw zones on the console", v -> startActivity(new Intent(this, ConsoleActivity.class))), UI.weight(1, 6, 0, 0, 0));
+        LinearLayout r1 = UI.hbox(this), r2 = UI.hbox(this);
+        r1.addView(UI.ghost(this, "Night mode", v -> toggleNight()), UI.weight(1, 0, 0, 4, 0));
+        r1.addView(UI.ghost(this, "Footage", v -> footageDialog()), UI.weight(1, 4, 0, 4, 0));
+        r1.addView(UI.ghost(this, "AI zones", v -> aiZoneDialog()), UI.weight(1, 4, 0, 0, 0));
+        r2.addView(UI.ghost(this, "Draw zones by hand (console)", v -> startActivity(new Intent(this, ConsoleActivity.class))), UI.weight(1, 0, 0, 4, 0));
+        r2.addView(UI.ghost(this, "Clear zones", v -> clearZones()), UI.weight(1, 4, 0, 0, 0));
+        bottom.addView(r1, UI.lp(UI.MATCH, 48));
+        bottom.addView(r2, UI.lp(UI.MATCH, 48, 0, 8, 0, 0));
         f.addView(bottom, new FrameLayout.LayoutParams(UI.MATCH, UI.WRAP, Gravity.BOTTOM));
         setContentView(f);
     }
@@ -64,6 +75,100 @@ public class LiveActivity extends Activity implements Hub.Listener {
         Net.async(() -> Net.post("/api/night", new JSONObject().put("camera", name).put("on", !night)), (ok, err) -> {
             if (err != null) Toast.makeText(this, err.startsWith("read-only") ? "Only the host console can change this." : err, Toast.LENGTH_LONG).show();
             else Toast.makeText(this, !night ? "Night mode on: any person is an alert" : "Night mode off", Toast.LENGTH_SHORT).show();
+        });
+    }
+
+    private void toast(String m) { Toast.makeText(this, m, Toast.LENGTH_LONG).show(); }
+
+    private String fail(String err) { return err.startsWith("read-only") || err.contains("403") ? "Only the owner or an admin can change this." : err; }
+
+    /** Tell the AI which area to protect; it draws the boundary on the live picture; you keep it or undo it. */
+    private void aiZoneDialog() {
+        LinearLayout box = UI.vbox(this);
+        box.setPadding(UI.dp(20), UI.dp(8), UI.dp(20), 0);
+        EditText in = new EditText(this);
+        in.setHint("e.g. the door on the left, around the safe");
+        in.setSingleLine(true);
+        box.addView(in);
+        box.addView(UI.tv(this, "Leave it empty and press \"Find areas\" and the AI looks for doors, safes, counters and server racks by itself.", 12, 0xFF666666, false), UI.lp(UI.MATCH, UI.WRAP, 0, 8, 0, 0));
+        new AlertDialog.Builder(this).setTitle("Tell the AI the restricted area").setView(box)
+                .setPositiveButton("Outline it", (d, w) -> runAiZone(in.getText().toString().trim()))
+                .setNeutralButton("Find areas", (d, w) -> runAiZone(""))
+                .setNegativeButton("Cancel", null).show();
+    }
+
+    private void runAiZone(String desc) {
+        info.setText("The AI is outlining the area...");
+        final JSONArray before = zones;
+        Net.async(() -> Net.post("/api/zones/ai", new JSONObject().put("camera", name).put("description", desc).put("kind", "restricted"), 70000), (res, err) -> {
+            if (err != null) { toast(fail(err)); return; }
+            JSONArray found = res.optJSONArray("zones");
+            if (found == null || found.length() == 0) { toast("The AI could not find that area. Describe it differently, or draw it on the console."); return; }
+            try {
+                JSONArray merged = new JSONArray();
+                java.util.HashSet<String> have = new java.util.HashSet<>();
+                for (int i = 0; i < before.length(); i++) { merged.put(before.getJSONObject(i)); have.add(before.getJSONObject(i).optString("name")); }
+                StringBuilder names = new StringBuilder();
+                for (int i = 0; i < found.length(); i++) {
+                    JSONObject z = found.getJSONObject(i);
+                    String n = z.optString("name"); int k = 2;
+                    while (have.contains(n)) n = z.optString("name") + "_" + k++;
+                    have.add(n);
+                    merged.put(new JSONObject().put("name", n).put("kind", z.optString("kind", "restricted")).put("polygon", z.getJSONArray("polygon")));
+                    names.append("\u2022 ").append(n.replace('_', ' ')).append(z.optString("reason").isEmpty() ? "" : " - " + z.optString("reason")).append("\n");
+                }
+                final String summary = names.toString().trim();
+                Net.async(() -> Net.post("/api/zones", new JSONObject().put("camera", name).put("zones", merged)), (ok, e2) -> {
+                    if (e2 != null) { toast(fail(e2)); return; }
+                    new AlertDialog.Builder(this).setTitle("Zone drawn by the AI").setMessage(summary + "\n\nLook at the red outline on the picture. Is it right?")
+                            .setPositiveButton("Keep", null)
+                            .setNegativeButton("Undo", (d, w) -> Net.async(() -> Net.post("/api/zones", new JSONObject().put("camera", name).put("zones", before)), (o, e3) -> { }))
+                            .setCancelable(false).show();
+                });
+            } catch (Exception e) { toast("Unexpected answer from the AI."); }
+        });
+    }
+
+    private void clearZones() {
+        new AlertDialog.Builder(this).setTitle("Remove all zones of this camera?").setMessage("Nothing will count as restricted until you mark an area again.")
+                .setPositiveButton("Remove", (d, w) -> Net.async(() -> Net.post("/api/zones", new JSONObject().put("camera", name).put("zones", new JSONArray())), (ok, err) -> {
+                    if (err != null) toast(fail(err)); else Toast.makeText(this, "Zones removed", Toast.LENGTH_SHORT).show();
+                })).setNegativeButton("Cancel", null).show();
+    }
+
+    private void footageDialog() {
+        if (!canRecord) { toast("Recording needs ffmpeg on the server (it is not installed there)."); return; }
+        final String[] modes = {"events", "continuous", "off"};
+        String[] labels = {"Incidents only (a clip before and after every alert)", "Record all the time (kept for a few days)", "Off"};
+        int cur = 0;
+        for (int i = 0; i < modes.length; i++) if (modes[i].equals(recMode)) cur = i;
+        new AlertDialog.Builder(this).setTitle("Store video footage").setSingleChoiceItems(labels, cur, (d, which) -> {
+            d.dismiss();
+            Net.async(() -> Net.post("/api/record", new JSONObject().put("camera", name).put("mode", modes[which])), (ok, err) -> {
+                if (err != null) toast(fail(err)); else Toast.makeText(this, "Footage: " + labels[which], Toast.LENGTH_SHORT).show();
+            });
+        }).setNeutralButton("Saved recordings", (d, w) -> recordingsDialog()).setNegativeButton("Close", null).show();
+    }
+
+    private void recordingsDialog() {
+        Net.async(() -> Net.json("/api/footage?camera=" + Net.enc(name)), (res, err) -> {
+            if (err != null) { toast(fail(err)); return; }
+            JSONArray segs = res.optJSONArray("segments"), clips = res.optJSONArray("clips");
+            java.util.ArrayList<String> labels = new java.util.ArrayList<>(), urls = new java.util.ArrayList<>();
+            for (int i = 0; clips != null && i < clips.length(); i++) {
+                JSONObject c = clips.optJSONObject(i);
+                labels.add("Incident  " + c.optString("ts").replace('T', ' ') + "  " + UI.typeLabel(c.optString("type")));
+                urls.add(c.optString("url"));
+            }
+            for (int i = 0; segs != null && i < segs.length() && i < 15; i++) {
+                JSONObject g = segs.optJSONObject(i);
+                String st = g.optString("start");
+                labels.add("Recording  " + (st.length() >= 15 ? st.substring(0, 4) + "-" + st.substring(4, 6) + "-" + st.substring(6, 8) + " " + st.substring(9, 11) + ":" + st.substring(11, 13) : st) + "  (" + g.optDouble("mb") + " MB)");
+                urls.add(g.optString("url"));
+            }
+            if (labels.isEmpty()) { toast("No saved footage yet."); return; }
+            new AlertDialog.Builder(this).setTitle("Saved footage").setItems(labels.toArray(new String[0]), (d, w) -> VideoActivity.open(this, urls.get(w)))
+                    .setNegativeButton("Close", null).show();
         });
     }
 
@@ -90,6 +195,9 @@ public class LiveActivity extends Activity implements Hub.Listener {
             JSONObject c = cams.optJSONObject(i);
             if (!name.equals(c.optString("name"))) continue;
             night = c.optBoolean("night");
+            zones = c.optJSONArray("zones") != null ? c.optJSONArray("zones") : new JSONArray();
+            recMode = c.optString("record", "events");
+            canRecord = c.optBoolean("can_record", true);
             info.setText(c.optString("status") + "  |  " + c.optDouble("fps") + " fps  |  " + c.optInt("people") + " people" + (night ? "  |  night mode" : ""));
         }
     }

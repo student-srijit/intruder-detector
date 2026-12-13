@@ -20,13 +20,15 @@ import secrets
 import threading
 import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
-from urllib.parse import unquote, urlparse
+from urllib.parse import parse_qs, unquote, urlparse
 
 import cv2
 
 from .accounts import Accounts, AuthError
 from .config import Camera, Zone
+from .detector import Track
 from .pipeline import annotate
+from .recorder import safe as safe_cam
 from .sources import get_feed, is_live_source, mask_url
 
 WEB_DIR = os.path.normpath(os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "web"))
@@ -42,8 +44,9 @@ def _safe_name(s: str) -> str:
 class DemoApp:
     def __init__(self, monitor, clips_dir: str = "demo_clips", zones_file: str = "demo_zones.json",
                  public: bool = False, admin_key: str = "", max_cameras: int = 4,
-                 accounts: Accounts | None = None, require_login: bool = False):
+                 accounts: Accounts | None = None, require_login: bool = False, empty_zones: bool = False):
         self.mon = monitor
+        self.empty_zones = empty_zones           # production: a new camera starts with NO zones (draw them or ask the AI)
         self.accounts = accounts                 # user database; None = the old open / key-based behaviour
         self.require_login = bool(accounts and require_login)
         self.public = public
@@ -57,6 +60,12 @@ class DemoApp:
         self.open_pair = public          # the phone app fetches the key from /api/pair (public or --lan); False = type it in
         self._adding: set = set()
         self._saved_zones: dict = {}
+        self._rec_file = zones_file + ".rec.json"
+        self._saved_rec: dict = {}
+        try:
+            self._saved_rec = json.load(open(self._rec_file, encoding="utf-8"))
+        except Exception:  # noqa: BLE001
+            self._saved_rec = {}
         if os.path.exists(zones_file):
             try:
                 self._saved_zones = json.load(open(zones_file, encoding="utf-8"))
@@ -99,9 +108,19 @@ class DemoApp:
         final, i = base, 2
         while final in self.mon.runners:
             final, i = f"{base}-{i}", i + 1
-        zones = [Zone(**z) for z in self._saved_zones[final]] if final in self._saved_zones else None
-        self.mon.add_camera(Camera(final, source, zones=zones, loop=loop))
+        r = self.mon.add_camera(Camera(final, source, zones=self._zones_for(final), loop=loop))
+        self._apply_rec(final, r)
         return final
+
+    def _zones_for(self, name: str):
+        if name in self._saved_zones:
+            return [Zone(**z) for z in self._saved_zones[name]]
+        return [] if self.empty_zones else None
+
+    def _apply_rec(self, name: str, runner):
+        mode = self._saved_rec.get(name)
+        if mode:
+            runner.rec.set_mode(mode)
 
     def remove_camera(self, name: str):
         self.mon.remove_camera(name)
@@ -118,8 +137,8 @@ class DemoApp:
 
             def add():
                 try:
-                    zones = [Zone(**z) for z in self._saved_zones[name]] if name in self._saved_zones else None
-                    self.mon.add_camera(Camera(name, f"push://{name}", zones=zones))
+                    r = self.mon.add_camera(Camera(name, f"push://{name}", zones=self._zones_for(name)))
+                    self._apply_rec(name, r)
                     print(f"  phone camera '{name}' connected")
                 except Exception as e:  # noqa: BLE001
                     print(f"  could not add phone camera {name!r}: {e}")
@@ -145,6 +164,34 @@ class DemoApp:
         with open(self.zones_file, "w", encoding="utf-8") as f:
             json.dump(self._saved_zones, f, indent=1)
 
+    def set_record(self, name: str, mode: str):
+        r = self.mon.runners.get(name)
+        if r is None:
+            raise ValueError("no such camera")
+        r.rec.set_mode(mode)
+        self._saved_rec[name] = mode
+        with open(self._rec_file, "w", encoding="utf-8") as f:
+            json.dump(self._saved_rec, f)
+
+    def ai_zones(self, name: str, description: str, kind: str) -> dict:
+        """Ask the vision AI to outline an area on the camera's current picture. Nothing is saved: the person confirms."""
+        from .zone_ai import propose_zones
+        r = self.mon.runners.get(name)
+        if r is None:
+            raise ValueError("no such camera")
+        if kind not in ("restricted", "watch"):
+            kind = "restricted"
+        return propose_zones(self.mon.triage.ai, r.latest_frame, description, kind)
+
+    def footage(self, name: str) -> dict:
+        r = self.mon.runners.get(name)
+        if r is None:
+            raise ValueError("no such camera")
+        segs = [dict(s_, url=f"/rec/{safe_cam(name)}/{s_['file']}") for s_ in r.rec.segments()]
+        clips = [{"id": e["id"], "ts": e["ts"], "type": e["type"], "url": f"/clip/{os.path.basename(e['clip'])}"}
+                 for e in self.mon.store.recent(200) if e.get("camera") == name and e.get("clip") and os.path.isfile(e["clip"])]
+        return {"mode": r.rec.mode, "can_record": r.rec.ffmpeg is not None, "segments": segs[:60], "clips": clips[:30]}
+
     def set_night(self, name: str, on: bool):
         r = self.mon.runners.get(name)
         if r is None:
@@ -166,6 +213,7 @@ class DemoApp:
                     os.path.basename(c.source) if not is_live_source(c.source) else mask_url(c.source)),
                 "status": st["status"], "fps": round(st["fps"], 1), "people": r.n_people,
                 "reconnects": st["reconnects"], "night": r.night, "loop": c.loop,
+                "record": r.rec.mode, "can_record": r.rec.ffmpeg is not None,
                 "zones": [{"name": z.name, "kind": z.kind, "polygon": z.polygon} for z in r.cfg.zones],
             })
         events = []
@@ -177,6 +225,8 @@ class DemoApp:
                 "ai_threat": e["ai_threat"], "ai_description": e["ai_description"],
                 "alerted": bool(e["alerted"]), "review": e["review"],
                 "snapshot": f"/snap/{os.path.basename(snap)}" if snap else None,
+                "clip": f"/clip/{os.path.basename(e['clip'])}" if e.get("clip") and os.path.isfile(e["clip"]) else None,
+                "report": f"/report/{e['id']}.pdf" if e["alerted"] or e.get("report") else None,
             })
         any_runner = next(iter(mon.runners.values()), None)
         return {
@@ -198,14 +248,41 @@ class DemoApp:
         key = (id(frame), id(r.overlay), r.night)
         if frame is None or key == last_key:
             return None, last_key, False
+        cached = r._jpg_cache.get(width)             # encode once, however many screens watch this camera
+        if cached and cached[0] == key:
+            return cached[1], key, False
         tracks, flagged, identities = r.overlay
+        tracks = _project(tracks, r)
         hud = f"{name}   people: {r.n_people}" + ("   [night mode]" if r.night else "")
         vis = annotate(frame, r.cfg, tracks, flagged, identities, hud)
         h, w = vis.shape[:2]
         if w > width:
             vis = cv2.resize(vis, (width, int(h * width / w)), interpolation=cv2.INTER_AREA)
-        ok, buf = cv2.imencode(".jpg", vis, [cv2.IMWRITE_JPEG_QUALITY, 78])
-        return (buf.tobytes() if ok else None), key, False
+        ok, buf = cv2.imencode(".jpg", vis, [cv2.IMWRITE_JPEG_QUALITY, 74])
+        jpg = buf.tobytes() if ok else None
+        if jpg:
+            r._jpg_cache[width] = (key, jpg)
+        return jpg, key, False
+
+
+def _project(tracks, r):
+    """The detector runs ~8x/s but the picture is ~25x/s: slide each box along its own velocity to 'now' so the
+    boxes stay on the people instead of trailing behind them (that trailing is what looks like lag)."""
+    prev, t_prev, t_cur = getattr(r, "overlay_prev", None), getattr(r, "overlay_prev_t", 0.0), getattr(r, "overlay_t", 0.0)
+    if not tracks or not prev or not (0.03 < t_cur - t_prev < 1.0):
+        return tracks
+    dt_now = min(max(0.0, time.monotonic() - t_cur), 0.35)
+    old = {p.track_id: p for p in prev}
+    out = []
+    for tr in tracks:
+        p = old.get(tr.track_id)
+        if p is None:
+            out.append(tr)
+            continue
+        k = dt_now / (t_cur - t_prev)
+        box = tuple(c + (c - o) * k for c, o in zip(tr.xyxy, p.xyxy))
+        out.append(Track(tr.track_id, box, tr.conf))
+    return out
 
 
 def make_handler(app: DemoApp):
@@ -269,6 +346,43 @@ def make_handler(app: DemoApp):
             self.end_headers()
             self.wfile.write(body)
 
+        def _file(self, full: str, ctype: str, extra=None):
+            """Static file with HTTP Range support (browsers and the Android player seek in video through it)."""
+            size = os.path.getsize(full)
+            a, b = 0, size - 1
+            rng = self.headers.get("Range", "")
+            code = 200
+            m = re.match(r"bytes=(\d*)-(\d*)", rng)
+            if m and (m.group(1) or m.group(2)):
+                if m.group(1):
+                    a = int(m.group(1))
+                    b = int(m.group(2)) if m.group(2) else b
+                else:
+                    a = max(0, size - int(m.group(2)))
+                b = min(b, size - 1)
+                if a > b:
+                    return self._send(416, b"", "text/plain", {"Content-Range": f"bytes */{size}"})
+                code = 206
+            self.send_response(code)
+            self.send_header("Content-Type", ctype)
+            self.send_header("Content-Length", str(b - a + 1))
+            self.send_header("Accept-Ranges", "bytes")
+            self.send_header("Cache-Control", "private, max-age=60")
+            for k, v in (extra or {}).items():
+                self.send_header(k, v)
+            if code == 206:
+                self.send_header("Content-Range", f"bytes {a}-{b}/{size}")
+            self.end_headers()
+            with open(full, "rb") as f:
+                f.seek(a)
+                left = b - a + 1
+                while left > 0:
+                    chunk = f.read(min(1 << 16, left))
+                    if not chunk:
+                        break
+                    self.wfile.write(chunk)
+                    left -= len(chunk)
+
         def _json(self, obj, code=200):
             self._send(code, json.dumps(obj).encode())
 
@@ -320,17 +434,53 @@ def make_handler(app: DemoApp):
                         with open(full, "rb") as f:
                             return self._send(200, f.read(), "image/jpeg")
                     return self._send(404, b"not found", "text/plain")
+                out = app.mon.cfg.out_dir
+                if path.startswith("/clip/"):
+                    full = os.path.join(out, "clips", os.path.basename(path))
+                    if os.path.isfile(full):
+                        return self._file(full, "video/mp4")
+                    return self._send(404, b"not found", "text/plain")
+                if path.startswith("/rec/"):
+                    parts = path.split("/")
+                    full = os.path.join(out, "recordings", os.path.basename(parts[2]) if len(parts) > 3 else "", os.path.basename(path))
+                    if len(parts) > 3 and os.path.isfile(full):
+                        return self._file(full, "video/mp4")
+                    return self._send(404, b"not found", "text/plain")
+                if path.startswith("/report/") and path.endswith(".pdf"):
+                    try:
+                        ev_id = int(path[len("/report/"):-4])
+                    except ValueError:
+                        return self._send(404, b"not found", "text/plain")
+                    ev = app.mon.store.get(ev_id)
+                    if ev is None:
+                        return self._send(404, b"no such event", "text/plain")
+                    full = ev.get("report")
+                    if not (full and os.path.isfile(full)):      # not made yet (or an old event): build it now
+                        from .report import build_report
+                        full = build_report(app.mon.store, ev_id, out, ev.get("clip"))
+                        if full:
+                            app.mon.store.set_report([ev_id], full)
+                    if full and os.path.isfile(full):
+                        return self._file(full, "application/pdf",
+                                          {"Content-Disposition": f'inline; filename="incident_{ev_id}.pdf"'})
+                    return self._send(500, b"could not build the report", "text/plain")
+                if path == "/api/footage":
+                    return self._json(app.footage(parse_qs(urlparse(self.path).query).get("camera", [""])[0]))
                 if path in ("/app", "/IntruderGuard.apk") and os.path.isfile(APK_PATH):
                     with open(APK_PATH, "rb") as f:
                         return self._send(200, f.read(), "application/vnd.android.package-archive",
                                           {"Content-Disposition": 'attachment; filename="IntruderGuard.apk"'})
                 if path.startswith("/video/"):
-                    return self._mjpeg(path[len("/video/"):])
+                    try:
+                        width = int(parse_qs(urlparse(self.path).query).get("w", ["960"])[0])
+                    except ValueError:
+                        width = 960
+                    return self._mjpeg(path[len("/video/"):], min(1280, max(240, width)))
                 return self._send(404, b"not found", "text/plain")
             except (BrokenPipeError, ConnectionResetError, ConnectionAbortedError):
                 pass
 
-        def _mjpeg(self, name):
+        def _mjpeg(self, name, width=960):
             if name not in app.mon.runners:
                 return self._send(404, b"no such camera", "text/plain")
             self.send_response(200)
@@ -341,7 +491,7 @@ def make_handler(app: DemoApp):
             last, last_sent = None, 0.0
             try:
                 while not app.stopping:
-                    jpg, last, gone = app.frame_jpeg(name, last)
+                    jpg, last, gone = app.frame_jpeg(name, last, width)
                     if gone:
                         break
                     if jpg is None:
@@ -439,6 +589,14 @@ def make_handler(app: DemoApp):
                     return self._json({"ok": True})
                 if path == "/api/zones":
                     app.set_zones(body["camera"], body.get("zones", []))
+                    return self._json({"ok": True})
+                if path == "/api/zones/ai":
+                    try:
+                        return self._json(app.ai_zones(body["camera"], body.get("description", ""), body.get("kind", "restricted")))
+                    except RuntimeError as e:
+                        return self._json({"error": str(e)}, 503)
+                if path == "/api/record":
+                    app.set_record(body["camera"], body.get("mode", "events"))
                     return self._json({"ok": True})
                 if path == "/api/night":
                     app.set_night(body["camera"], bool(body.get("on")))

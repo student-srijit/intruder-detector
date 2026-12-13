@@ -99,6 +99,14 @@ class Config:
     groq_max_per_hour: int = 60        # live: rolling cap on Groq calls (free-tier friendly); rule-only alerts beyond it
     alert_min_interval: float = 1.2    # seconds between Telegram sends (Telegram rate-limits a chat to ~1 msg/s)
     health_interval: float = 5.0       # how often camera health is written for the dashboard
+    # --- evidence footage + incident reports ---
+    record_mode: str = "events"        # events = a clip around every incident | continuous = + 24/7 segments | off
+    clip_pre_seconds: float = 8.0      # footage kept from BEFORE the event
+    clip_post_seconds: float = 12.0    # ... and after it
+    record_fps: float = 10.0           # frames/sec stored in clips (jpeg-compressed ring buffer, then h264)
+    recording_days: int = 3            # continuous segments older than this are deleted
+    recording_max_gb: float = 5.0      # ... and the oldest go first when the total passes this
+    reports_enabled: bool = True       # PDF incident report for every alerted incident
 
     def sim_start_dt(self) -> Optional[datetime]:
         return datetime.fromisoformat(self.simulated_start) if self.simulated_start else None

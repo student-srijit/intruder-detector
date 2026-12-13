@@ -149,7 +149,11 @@ class Monitor:
             except OSError:
                 pass
         if removed:
-            print(f"[housekeeping] removed {removed} snapshots older than {self.cfg.retention_days} days")
+            print(f"[housekeeping] removed {removed} files (snapshots/clips/reports) older than {self.cfg.retention_days} days")
+        from .recorder import prune_recordings
+        n = prune_recordings(self.cfg.out_dir, self.cfg.recording_days, self.cfg.recording_max_gb)
+        if n:
+            print(f"[housekeeping] removed {n} old continuous recording segments")
 
     # ---------- main ----------
     def run(self, keep_alive: bool = False):

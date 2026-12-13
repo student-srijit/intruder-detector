@@ -203,8 +203,9 @@ function buildCard(name) {
   const zonebar = el("div", {class: "zonebar"});
   const head = el("header", {style: "display:flex;flex-wrap:wrap;justify-content:space-between;align-items:center"},
                   [el("h3", {}, [dot, title, meta]), tools]);
-  const root = el("div", {class: "card"}, [head, stage, zonebar]);
-  const c = {name, root, img, canvas, stage, dot, meta, tools, zonebar, pts: null, cam: null};
+  const aibar = el("div", {class: "zonebar"}), fbar = el("div", {class: "zonebar", style: "display:none;flex-direction:column;align-items:flex-start"});
+  const root = el("div", {class: "card"}, [head, stage, zonebar, aibar, fbar]);
+  const c = {name, root, img, canvas, stage, dot, meta, tools, zonebar, aibar, fbar, pts: null, cam: null, proposal: null};
   canvas.addEventListener("click", (e) => {
     if (!c.pts) return; const r = canvas.getBoundingClientRect();
     c.pts.push([(e.clientX - r.left) / r.width, (e.clientY - r.top) / r.height]); drawCanvas(c); renderTools(c);
@@ -215,6 +216,12 @@ function buildCard(name) {
 function drawCanvas(c) {
   const cv = c.canvas, w = cv.clientWidth, h = cv.clientHeight; cv.width = w; cv.height = h;
   const g = cv.getContext("2d"); g.clearRect(0, 0, w, h);
+  for (const z of (c.proposal || [])) {                      // zones the AI proposes: dashed, until the person applies them
+    g.setLineDash([8, 5]); g.lineWidth = 2.5; g.strokeStyle = z.kind === "restricted" ? "#ff6b6b" : "#ffd37a";
+    g.fillStyle = z.kind === "restricted" ? "rgba(255,80,80,.22)" : "rgba(255,211,122,.2)"; g.beginPath();
+    z.polygon.forEach(([x, y], i) => i ? g.lineTo(x * w, y * h) : g.moveTo(x * w, y * h)); g.closePath(); g.fill(); g.stroke();
+    g.setLineDash([]); g.fillStyle = "#fff"; g.font = "12px sans-serif"; g.fillText(z.name, z.polygon[0][0] * w + 4, z.polygon[0][1] * h - 6);
+  }
   if (!c.pts || !c.pts.length) return;
   g.lineWidth = 2; g.strokeStyle = "#ffffff"; g.fillStyle = "rgba(255,255,255,.18)"; g.beginPath();
   c.pts.forEach(([x, y], i) => i ? g.lineTo(x * w, y * h) : g.moveTo(x * w, y * h));
@@ -242,6 +249,11 @@ function renderTools(c) {
   }
   t.replaceChildren(
     el("button", {text: "Draw zone", onclick: () => { c.pts = []; c.stage.classList.add("drawing"); renderTools(c); }}),
+    (() => { const sel = el("select", {title: cam.can_record ? "Store video footage of this camera" : "ffmpeg is missing on the server: recording is off", ...(cam.can_record ? {} : {disabled: ""})},
+        [["events", "Footage: incidents only"], ["continuous", "Footage: record all the time"], ["off", "Footage: off"]].map(([v, t]) => el("option", {value: v, text: t, ...(cam.record === v ? {selected: ""} : {})})));
+      sel.addEventListener("change", async () => { try { await api("/api/record", {camera: c.name, mode: sel.value}); toast("Footage: " + sel.options[sel.selectedIndex].text); } catch (e) { toast(e.message); } });
+      return sel; })(),
+    el("button", {text: "Footage", onclick: () => toggleFootage(c)}),
     el("button", {class: cam.night ? "on" : "", text: cam.night ? "Night mode ON" : "Night mode",
                   title: "Pretend it is 23:30 so the after-hours rule can be shown in daylight",
                   onclick: async () => { try { await api("/api/night", {camera: c.name, on: !cam.night}); } catch (e) { toast(e.message); } }}),
@@ -249,9 +261,49 @@ function renderTools(c) {
       if (!confirm("Remove camera " + c.name + "?")) return;
       try { await api("/api/camera/remove", {name: c.name}); } catch (e) { toast(e.message); } }}));
 }
+function renderAiBar(c) {
+  const bar = c.aibar; bar.style.display = CAN_EDIT ? "" : "none";
+  if (!CAN_EDIT) { bar.replaceChildren(); return; }
+  if (c.proposal) {
+    bar.replaceChildren(el("span", {class: "meta", text: "AI proposes (dashed on the picture):"}),
+      ...c.proposal.map(z => el("span", {class: "zchip " + z.kind, title: z.reason || ""}, [document.createTextNode((z.kind === "restricted" ? "Restricted: " : "Watch: ") + z.name)])),
+      el("button", {class: "danger", text: "Apply", onclick: async () => {
+        const have = new Set(c.cam.zones.map(z => z.name));
+        const add = c.proposal.map(z => { let n = z.name, i = 2; while (have.has(n)) n = z.name + "_" + i++; have.add(n); return {name: n, kind: z.kind, polygon: z.polygon}; });
+        c.proposal = null; drawCanvas(c); renderAiBar(c); await saveZones(c, c.cam.zones.concat(add)); toast("Zones applied"); }}),
+      el("button", {text: "Discard", onclick: () => { c.proposal = null; drawCanvas(c); renderAiBar(c); }}));
+    return;
+  }
+  const inp = c.aiInput || (c.aiInput = el("input", {type: "text", style: "flex:1;min-width:200px", placeholder: 'Tell the AI where: "the door on the left", "around the safe", "the cash counter"'}));
+  const kind = c.aiKind || (c.aiKind = el("select", {}, [el("option", {value: "restricted", text: "Restricted"}), el("option", {value: "watch", text: "Watch (loitering)"})]));
+  const run = async (desc) => {
+    toast("The AI is looking at the picture...", 20000);
+    try {
+      const r = await api("/api/zones/ai", {camera: c.name, description: desc, kind: kind.value});
+      if (!r.zones.length) { toast("The AI could not find that area. Describe it differently, or draw it by hand."); return; }
+      c.proposal = r.zones; drawCanvas(c); renderAiBar(c); toast("Check the dashed outline, then press Apply" + (r.provider ? " (" + r.provider + ")" : ""));
+    } catch (e) { toast(e.message); }
+  };
+  bar.replaceChildren(el("span", {class: "meta", text: "AI zones:"}), inp, kind,
+    el("button", {text: "AI outlines it", onclick: () => run(inp.value)}),
+    el("button", {text: "Find sensitive areas", title: "The AI looks for doors, safes, counters ... by itself", onclick: () => run("")}));
+}
+async function toggleFootage(c) {
+  const f = c.fbar; if (f.style.display !== "none") { f.style.display = "none"; return; }
+  f.style.display = "flex"; f.replaceChildren(el("span", {class: "meta", text: "Loading..."}));
+  try {
+    const r = await (await fetch(withT("/api/footage?camera=" + encodeURIComponent(c.name)), {headers: TOKEN ? {"Authorization": "Bearer " + TOKEN} : {}})).json();
+    const link = (u, t) => el("a", {href: withT(u), target: "_blank", text: t, style: "color:var(--accent)"});
+    const rows = [el("span", {class: "meta", text: "Incident clips (a few seconds before and after each alert)"})];
+    rows.push(...(r.clips.length ? r.clips.map(k => link(k.url, "▶ " + k.ts.replace("T", " ") + "  " + (TYPE[k.type] || k.type))) : [el("span", {class: "meta", text: "none yet"})]));
+    rows.push(el("span", {class: "meta", style: "margin-top:6px", text: r.mode === "continuous" ? "Continuous recording (5-minute segments, old ones are deleted automatically)" : "Continuous recording is off: choose \"Footage: record all the time\" to store everything"}));
+    rows.push(...r.segments.slice(0, 20).map(g => link(g.url, "▶ " + g.start.replace("_", " ").replace(/(\d{4})(\d\d)(\d\d) (\d\d)(\d\d)(\d\d)/, "$1-$2-$3 $4:$5:$6") + "  (" + g.mb + " MB)" + (g.live ? "  recording now" : ""))));
+    f.replaceChildren(...rows);
+  } catch (e) { f.replaceChildren(el("span", {class: "meta", text: "Could not load footage: " + e.message})); }
+}
 function renderZoneBar(c) {
   const zs = c.cam.zones, bar = c.zonebar;
-  if (!zs.length) { bar.replaceChildren(el("span", {class: "meta", text: "No zones yet" + (CAN_EDIT ? ": press Draw zone and outline the area to protect." : ".")})); return; }
+  if (!zs.length) { bar.replaceChildren(el("span", {class: "meta", text: "No zones yet" + (CAN_EDIT ? ": draw one with the mouse, or tell the AI which area to protect (below)." : ".")})); return; }
   bar.replaceChildren(el("span", {class: "meta", text: "Zones:"}), ...zs.map(z => el("span", {class: "zchip " + z.kind}, [
     document.createTextNode((z.kind === "restricted" ? "Restricted: " : "Watch: ") + z.name),
     CAN_EDIT ? el("button", {text: "x", title: "delete zone", onclick: () => saveZones(c, zs.filter(q => q !== z))}) : null])));
@@ -266,8 +318,8 @@ function renderCams(s) {
     c.dot.className = "dot " + cam.status;
     c.meta.textContent = cam.status === "online"
       ? `${cam.source} | ${cam.fps} fps | people in view: ${cam.people}` : `${cam.source} | ${cam.status}${cam.reconnects ? " | reconnects " + cam.reconnects : ""}`;
-    const sig = JSON.stringify([cam.zones, cam.night, CAN_EDIT, !!c.pts]);
-    if (c._sig !== sig) { c._sig = sig; renderZoneBar(c); renderTools(c); }
+    const sig = JSON.stringify([cam.zones, cam.night, CAN_EDIT, !!c.pts, cam.record, cam.can_record]);
+    if (c._sig !== sig) { c._sig = sig; renderZoneBar(c); renderTools(c); renderAiBar(c); }
   }
   for (const [name, c] of cards) if (!seen.has(name)) { c.root.remove(); cards.delete(name); }
   if (!s.cameras.length && !$("nocam")) root.append(el("div", {id: "nocam", class: "empty", text: "No camera yet. Add a webcam, a phone, a CCTV stream or a demo clip below."}));
@@ -335,10 +387,10 @@ $("devcam").addEventListener("click", async () => {
 /* ---------------- events ---------------- */
 function hhmmss(ts) { return (ts || "").split("T")[1] || ts; }
 function renderEvents(s) {
-  const sig = JSON.stringify(s.events.map(e => [e.id, e.ai_threat, e.alerted, e.review]).concat([CAN_EDIT]));
+  const sig = JSON.stringify(s.events.map(e => [e.id, e.ai_threat, e.alerted, e.review, !!e.clip, !!e.report]).concat([CAN_EDIT]));
   const box = $("events"); $("evcount").textContent = s.events.length ? "(latest " + s.events.length + ")" : "";
   if (box._sig === sig) return; box._sig = sig;
-  if (!s.events.length) { box.replaceChildren(el("div", {class: "empty", text: "Nothing flagged yet. Draw a restricted zone on a camera and walk into it."})); return; }
+  if (!s.events.length) { box.replaceChildren(el("div", {class: "empty", text: "Nothing flagged yet. Mark a restricted area on a camera (draw it, or tell the AI) and walk into it."})); return; }
   box.replaceChildren(...s.events.map(e => {
     const lvl = (e.alerted && e.ai_threat === "low") ? e.severity : (e.ai_threat || e.severity);
     const outcome = e.alerted ? el("span", {class: "badge sent", text: "Alert sent"})
@@ -346,6 +398,8 @@ function renderEvents(s) {
     const img = e.snapshot ? el("img", {src: withT(e.snapshot), alt: "snapshot", onclick: () => window.open(withT(e.snapshot), "_blank")}) : el("div");
     const rv = el("div", {class: "rv"}, [
       e.review === "pending" ? null : el("span", {class: "meta", text: e.review === "real" ? "Marked: real threat" : "Marked: false alarm"}),
+      e.clip ? el("a", {href: withT(e.clip), target: "_blank", text: "▶ Clip", style: "color:var(--accent);margin-right:8px"}) : null,
+      e.report ? el("a", {href: withT(e.report), target: "_blank", text: "📄 Report (PDF)", style: "color:var(--accent);margin-right:8px"}) : null,
       CAN_EDIT ? el("button", {text: "Real", onclick: () => api("/api/review", {id: e.id, review: "real"}).catch(x => toast(x.message))}) : null,
       CAN_EDIT ? el("button", {text: "False alarm", onclick: () => api("/api/review", {id: e.id, review: "false_alarm"}).catch(x => toast(x.message))}) : null]);
     return el("div", {class: "ev " + lvl}, [img, el("div", {}, [

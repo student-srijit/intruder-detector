@@ -33,6 +33,7 @@ class Event:
     alerted: bool = False
     id: Optional[int] = None
     camera: str = ""              # which CCTV feed raised it
+    meta: dict = field(default_factory=dict)   # movement path, frame size (for the incident report)
 
 
 def _parse_hhmm(s: str):

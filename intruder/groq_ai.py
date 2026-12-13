@@ -83,14 +83,14 @@ class OpenRouterBackup:
     def model(self) -> str:
         return self.models[0] if self.models else ""
 
-    def ask(self, prompt: str, b64: str) -> str | None:
+    def ask(self, prompt: str, b64: str, max_tokens: int = 1500) -> str | None:
         if time.time() < self.blocked_until or not self.models:
             return None
         body = {"messages": [{"role": "user", "content": [
                     {"type": "text", "text": prompt},
                     {"type": "image_url", "image_url": {"url": f"data:image/jpeg;base64,{b64}"}}]}],
                 "temperature": 0.1,
-                "max_tokens": 1500,                       # the free models are reasoning models: they need room to think
+                "max_tokens": max_tokens,                 # the free models are reasoning models: they need room to think
                 "reasoning": {"effort": "low"}}
         for _ in range(len(self.models)):
             try:
@@ -113,7 +113,10 @@ class OpenRouterBackup:
                 return None
             try:
                 self.calls += 1
-                return r.json()["choices"][0]["message"]["content"]
+                ch = r.json()["choices"][0]
+                if not ch["message"].get("content") and ch.get("finish_reason") == "length":
+                    print("[openrouter] reply cut off while thinking (token limit)")
+                return ch["message"].get("content")
             except (KeyError, IndexError, ValueError):
                 return None
         return None
@@ -166,27 +169,31 @@ class GroqTriage:
         return base64.b64encode(buf.tobytes()).decode()
 
     def triage(self, image, event) -> dict | None:
-        """Returns {'threat_level','description','reason'} or None on failure. Groq first; if Groq is rate-limited,
-        paused or failing, the free OpenRouter backup (when configured) gets the same snapshot."""
-        if not self.available:
-            return None
+        """Returns {'threat_level','description','reason'} or None on failure."""
         prompt = PROMPT.format(rule=event.type, details=event.details,
                                zone=event.zone or "n/a", time=f"{event.ts:%Y-%m-%d %H:%M}")
-        res = self._groq(image, prompt) if self.client is not None else None
-        if res is not None:
+        return self._parse(self.ask(image, prompt, 250))
+
+    def ask(self, image, prompt: str, max_tokens: int = 250) -> str | None:
+        """One vision question -> raw text. Groq first; if Groq is rate-limited, paused or failing, the free OpenRouter
+        backup (when configured) gets the same image. None = no AI answered (callers fall back to rules only)."""
+        if not self.available:
+            return None
+        text = self._groq(image, prompt, max_tokens) if self.client is not None else None
+        if text:
             self.last_provider = "groq"
-            return res
+            return text
         if self.fallback is not None:
             with self._lock:
-                text = self.fallback.ask(prompt, self._jpeg_b64(image, self.cfg.groq_image_side))
-            res = self._parse(text)
-            if res is not None:
+                text = self.fallback.ask(prompt, self._jpeg_b64(image, self.cfg.groq_image_side),
+                                         max(1500, 6 * max_tokens))
+            if text:
                 self.last_provider = "openrouter"
-                print(f"[ai] Groq unavailable: verdict came from OpenRouter ({self.fallback.model})")
-            return res
+                print(f"[ai] Groq unavailable: answer came from OpenRouter ({self.fallback.model})")
+                return text
         return None
 
-    def _groq(self, image, prompt) -> dict | None:
+    def _groq(self, image, prompt, max_tokens=250) -> str | None:
         with self._lock:  # serialize + rate-limit (free tier has per-minute caps)
             if time.time() < self._blocked_until:
                 return None            # paused after a 429: the caller falls back (OpenRouter, else rules only)
@@ -203,10 +210,10 @@ class GroqTriage:
                             "url": f"data:image/jpeg;base64,{self._jpeg_b64(image, self.cfg.groq_image_side)}"}},
                     ]}],
                     temperature=0.1,
-                    max_tokens=250,
+                    max_tokens=max_tokens,
                 )
                 self.calls += 1
-                return self._parse(resp.choices[0].message.content)
+                return resp.choices[0].message.content
             except Exception as e:  # noqa: BLE001
                 if getattr(e, "status_code", None) == 429:
                     pause = self._pause_seconds(e)

@@ -103,7 +103,23 @@ python demo.py --public --login --no-browser     # accounts + sign-in, no sample
 * **Telegram:** put `TELEGRAM_BOT_TOKEN` in `.env`, send `/start` to your bot, then `python tools/get_telegram_chat_id.py --test`
   saves the chat id and sends a test message. Restart the server afterwards.
 
-### Android app "Intruder Guard" 3.0 (APK): monitor + phone-as-camera
+### Evidence footage, AI-drawn zones and PDF incident reports
+* **No zones by default.** In the live service a new camera starts with no zones at all. Mark the protected area by hand,
+  or **tell the AI**: type "the door on the left" / "around the safe" (web console: *AI zones* bar under each camera; app:
+  *Live view → AI zones*) and the vision AI draws the boundary on the live picture. Leave the text empty and it finds
+  sensitive areas by itself (doors, windows, safes, counters, server racks). You see the outline first and keep or undo it.
+  (The frame is sent with a labelled 0.0-1.0 grid so the model can be accurate; works through Groq and the OpenRouter backup.)
+* **Footage you can store.** Per camera: *incidents only* (default: a clip from 8 s before to 12 s after every alert, mp4),
+  *record all the time* (5-minute segments, deleted after `recording_days` / above `recording_max_gb`), or *off*.
+  Needs ffmpeg (on PATH, or the bundled `imageio-ffmpeg`). Clips and recordings play in the web console and the app.
+* **PDF incident report, only when something unusual is flagged.** After an alerted incident the server builds a PDF:
+  timestamp, what the rule saw, the AI's assessment, the snapshot with the person's **movement trail**, keyframes from the
+  clip, the incident timeline, and **SHA-256 hashes** of the evidence files (proof they were not edited). The PDF and the
+  clip are also sent to Telegram. Open it from any alert in the console (*Report (PDF)*) or the app (*Incident report*).
+* **Smoother picture:** boxes are slid along their motion to the current frame and every frame is encoded once for all
+  viewers (the thumbnails use a smaller size), so the overlay no longer trails the people.
+
+### Android app "Intruder Guard" 3.1 (APK): monitor + phone-as-camera
 `web/IntruderGuard.apk` (source in `android/`, plain Java, no dependencies). **No server address or codes to type:** the
 app finds the service by itself, you just sign in (or create the owner account on first run). A 401 from the server signs
 you out cleanly; the app remembers the server and reconnects on its own. Manual connect (`intruderguard://connect?url=`)

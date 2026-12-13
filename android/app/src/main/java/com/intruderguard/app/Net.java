@@ -105,8 +105,10 @@ final class Net {
     static JSONObject json(String path) throws Exception { return json(Store.server(), path, 5000); }
 
     /** POST JSON to the current server. Returns the parsed reply; throws with the server's own error text. */
-    static JSONObject post(String path, JSONObject body) throws Exception {
-        Resp r = request("POST", Store.server() + path, body.toString().getBytes("UTF-8"), "application/json", null, 8000);
+    static JSONObject post(String path, JSONObject body) throws Exception { return post(path, body, 8000); }
+
+    static JSONObject post(String path, JSONObject body, int timeoutMs) throws Exception {
+        Resp r = request("POST", Store.server() + path, body.toString().getBytes("UTF-8"), "application/json", null, timeoutMs);
         JSONObject j;
         try {
             j = new JSONObject(r.body);

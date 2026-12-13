@@ -78,7 +78,7 @@ def main():
                                          require_approval=not a.open_signup) if login else None
     # a login (production-style) service shows only real cameras; sample clips are for the open demo console
     app = DemoApp(mon, clips_dir=("" if login and not a.demo_clips else a.clips), public=a.public, admin_key=os.environ.get("ADMIN_KEY", ""),
-                  max_cameras=a.max_cameras, accounts=accounts, require_login=login)
+                  max_cameras=a.max_cameras, accounts=accounts, require_login=login, empty_zones=login)
     key = a.key or os.environ.get("PAIR_KEY")
     if key:
         app.pair_key = key

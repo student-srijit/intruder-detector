@@ -414,6 +414,78 @@ def test_phone_pushes_frames_and_appears_as_a_camera():
         time.sleep(1)
 
 
+def test_new_camera_has_no_zones_and_incident_gets_clip_report_and_ai_zone():
+    import json
+    import threading
+    import urllib.request
+    from intruder.recorder import find_ffmpeg
+    from intruder.webapp import DemoApp, serve
+
+    cfg = load_config(None, out_dir=os.path.join(TMP, "evi"), target_fps=20, record_fps=20,
+                      clip_pre_seconds=1, clip_post_seconds=1.0, fall_enabled=False)
+    mon = Monitor(cfg, tracker_factory=lambda c: WalkerInRestrictedZone(), allow_empty=True)
+    app = DemoApp(mon, clips_dir=TMP, zones_file=os.path.join(TMP, "z3.json"), empty_zones=True)
+    app.pair_key = "k"
+    threading.Thread(target=mon.run, kwargs={"keep_alive": True}, daemon=True).start()
+    srv = serve(app, "127.0.0.1", 0)
+    base = f"http://127.0.0.1:{srv.server_address[1]}"
+    img = np.full((240, 320, 3), 60, np.uint8)
+    jpg = cv2.imencode(".jpg", img)[1].tobytes()
+
+    def call(path, body=None, headers=None):
+        req = urllib.request.Request(base + path, data=None if body is None else json.dumps(body).encode(),
+                                     headers=headers or {"Content-Type": "application/json"})
+        with urllib.request.urlopen(req, timeout=20) as r:
+            return r.status, r.read(), dict(r.headers)
+
+    def push():
+        urllib.request.urlopen(urllib.request.Request(f"{base}/api/push/cam-x?key=k", data=jpg,
+                               headers={"Content-Type": "image/jpeg"}), timeout=10).read()
+
+    try:
+        for _ in range(10):
+            push(); time.sleep(0.05)
+        t0 = time.time()
+        while "cam-x" not in mon.runners and time.time() - t0 < 10:
+            push(); time.sleep(0.1)
+        st = json.loads(call("/api/state")[1])
+        assert st["cameras"][0]["zones"] == []                                   # production: NO built-in zones
+        assert st["cameras"][0]["record"] == "events"
+        call("/api/record", {"camera": "cam-x", "mode": "continuous"})
+        assert json.loads(call("/api/state")[1])["cameras"][0]["record"] == "continuous"
+        call("/api/record", {"camera": "cam-x", "mode": "events"})
+        # the AI outlines "the door": proposal only, nothing saved
+        mon.triage.ai.ask = lambda image, prompt, max_tokens=250: \
+            '{"zones":[{"name":"door","kind":"restricted","polygon":[[0.6,0.2],[0.9,0.2],[0.9,0.9],[0.6,0.9]]}]}'
+        mon.triage.ai.client = object()
+        r = json.loads(call("/api/zones/ai", {"camera": "cam-x", "description": "the door", "kind": "restricted"})[1])
+        assert r["zones"][0]["name"] == "door"
+        assert json.loads(call("/api/state")[1])["cameras"][0]["zones"] == []
+        # an incident without any zone: night mode -> after-hours
+        app.set_night("cam-x", True)
+        ev = None
+        t0 = time.time()
+        while time.time() - t0 < 25:
+            push(); time.sleep(0.08)
+            evs = json.loads(call("/api/state")[1])["events"]
+            if evs and evs[0]["clip"]:
+                ev = evs[0]
+                break
+        assert ev and ev["type"] == "after_hours", "no event / clip"
+        if find_ffmpeg():
+            code, body, hdr = call(ev["clip"], headers={"Range": "bytes=0-99"})
+            assert code == 206 and len(body) == 100 and hdr["Content-Range"].startswith("bytes 0-99/")
+            time.sleep(2.5)                                                       # report is built after the clip
+        code, body, hdr = call(f"/report/{ev['id']}.pdf")
+        assert code == 200 and body.startswith(b"%PDF") and hdr["Content-Type"] == "application/pdf"
+        assert json.loads(call("/api/footage?camera=cam-x")[1])["clips"]
+    finally:
+        app.stopping = True
+        srv.shutdown()
+        mon.stop.set()
+        time.sleep(1)
+
+
 def test_public_cloud_mode_guest_limits_and_admin_key():
     import json
     import threading
@@ -545,6 +617,79 @@ def test_accounts_login_roles_and_gating():
     assert b"correct horse" not in raw and tok.encode() not in raw
     srv.shutdown()
     app.stopping = True
+
+
+def test_ai_zone_proposals_are_validated_and_clipped():
+    from intruder.zone_ai import parse_zones, propose_zones
+    txt = ('{"zones":[{"name":"Server Room!","kind":"restricted","polygon":[[0.1,0.1],[0.5,0.1],[0.5,0.6],[0.1,0.6]]},'
+           '{"name":"tiny","polygon":[[0.1,0.1],[0.1001,0.1],[0.1,0.1001]]},'
+           '{"name":"whole","polygon":[[0,0],[1,0],[1,1],[0,1]]},'
+           '{"name":"boxy","kind":"watch","box":[0.6,0.6,1.4,0.9]},'
+           '{"name":"bad","polygon":[["a","b"],[1,2],[3,4]]}]}')
+    z = parse_zones("here you go: " + txt)
+    assert [q["name"] for q in z] == ["Server_Room", "boxy"], z                 # tiny / whole-frame / garbage dropped
+    assert z[1]["kind"] == "watch" and max(p[0] for p in z[1]["polygon"]) == 1.0   # clipped into the frame
+    assert parse_zones("no json here") == [] and parse_zones('{"zones":[]}') == []
+
+    class FakeAI:
+        available = True
+        last_provider = "openrouter"
+        def ask(self, image, prompt, max_tokens=250):
+            assert "the safe" in prompt and image.shape[0] > 0               # the manager's words reach the model
+            return txt
+    r = propose_zones(FakeAI(), np.zeros((120, 160, 3), np.uint8), "the safe", "restricted")
+    assert len(r["zones"]) == 2 and r["provider"] == "openrouter"
+    FakeAI.ask = lambda self, *a, **k: None
+    try:
+        propose_zones(FakeAI(), np.zeros((120, 160, 3), np.uint8), "x")
+        assert False
+    except RuntimeError:
+        pass
+
+
+def test_incident_clip_and_pdf_report_are_made():
+    import threading
+    from datetime import datetime
+    from intruder.recorder import Recorder, find_ffmpeg
+    from intruder.report import build_report
+    from intruder.rules import Event
+    from intruder.storage import EventStore
+    if find_ffmpeg() is None:
+        print("  (ffmpeg missing: skipped)")
+        return
+    out = os.path.join(TMP, "evidence")
+    cfg = load_config(None, out_dir=out, record_fps=1000, clip_pre_seconds=2, clip_post_seconds=0.6)
+    store = EventStore(out)
+    snap = os.path.join(out, "snap.jpg")
+    img = np.full((240, 320, 3), 80, np.uint8)
+    cv2.rectangle(img, (100, 60), (180, 220), (0, 0, 255), 2)
+    cv2.imwrite(snap, img)
+    ev = Event("restricted_zone", 7, datetime.now(), "server_room", "high", "feet inside server_room", camera="cam1",
+               snapshot_path=snap, meta={"path": [[0.3, 0.5, -4.0], [0.4, 0.7, -2.0], [0.45, 0.85, 0.0]], "frame": [320, 240],
+                                        "seen_seconds": 4.0})
+    ev.id = store.add(ev)
+    store.update_ai(ev.id, "medium", "A person stands in the server room.")
+    store.mark_alerted(ev.id)
+    done = threading.Event()
+    got = {}
+    rec = Recorder(cfg, "cam1", on_clip=lambda ids, clip, keys: (got.update(ids=ids, clip=clip, keys=keys), done.set()))
+    for i in range(30):
+        f = img.copy()
+        cv2.putText(f, str(i), (10, 30), cv2.FONT_HERSHEY_SIMPLEX, 1, (255, 255, 255), 2)
+        rec.feed(f)
+        time.sleep(0.02)
+        if i == 20:
+            rec.mark(ev.id)
+    assert done.wait(15), "clip was not written"
+    assert got["ids"] == [ev.id] and os.path.getsize(got["clip"]) > 1000 and got["clip"].endswith(".mp4")
+    assert len(got["keys"]) >= 2
+    store.set_clip([ev.id], got["clip"])
+    pdf = build_report(store, ev.id, out, got["clip"])
+    data = open(pdf, "rb").read()
+    assert data.startswith(b"%PDF") and len(data) > 5000
+    assert store.get(ev.id)["clip"] == got["clip"]
+    rec.set_mode("off")
+    assert not rec.usable
 
 
 if __name__ == "__main__":

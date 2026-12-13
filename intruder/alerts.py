@@ -56,6 +56,21 @@ class Alerter:
         _say(f"[NOTICE] {text}")
         self._post(text, None)
 
+    def send_file(self, path: str, caption: str, kind: str = "document"):
+        """Telegram document (PDF report) or video (evidence clip). Bots may upload up to 50 MB."""
+        _say(f"[FILE] {caption}")
+        if not self.telegram or not path or not os.path.isfile(path) or os.path.getsize(path) > 49_000_000:
+            return
+        with self._lock:
+            self._throttle()
+        method, field = ("sendVideo", "video") if kind == "video" else ("sendDocument", "document")
+        try:
+            with open(path, "rb") as f:
+                requests.post(f"https://api.telegram.org/bot{self.token}/{method}", timeout=120,
+                              data={"chat_id": self.chat, "caption": caption[:1000]}, files={field: f})
+        except Exception as e:  # noqa: BLE001
+            print(f"[alerts] telegram file failed: {e.__class__.__name__}")
+
     def _post(self, text: str, snapshot_path: str | None):
         if not self.telegram:
             return

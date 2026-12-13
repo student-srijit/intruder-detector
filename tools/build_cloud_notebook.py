@@ -8,7 +8,7 @@ import os
 
 ROOT = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..")
 MODULES = ["config.py", "detector.py", "rules.py", "faces.py", "groq_ai.py", "storage.py", "alerts.py", "sources.py",
-           "pipeline.py", "monitor.py", "accounts.py", "webapp.py"]
+           "pipeline.py", "monitor.py", "accounts.py", "webapp.py", "recorder.py", "report.py", "zone_ai.py"]
 CLIPS = {"thief_window_31379": 31379, "NORMAL_workers_hallway_23696": 23696, "two_thieves_data_center_23703": 23703,
          "balaclava_steals_from_car_31363": 31363, "thief_steals_purse_street_31359": 31359}
 cells = []
@@ -40,7 +40,7 @@ open (Colab stops the session ~12 h after start or when the cell is stopped).
 """)
 
 md("## 1. GPU + dependencies")
-code("!nvidia-smi -L\n!pip -q install ultralytics groq pyyaml requests")
+code("!nvidia-smi -L\n!pip -q install ultralytics groq pyyaml requests fpdf2 imageio-ffmpeg")
 
 md("## 2. Project files")
 code("import os\nos.makedirs('/content/intruder-detector/intruder', exist_ok=True)\nos.makedirs('/content/intruder-detector/web', exist_ok=True)\n%cd /content/intruder-detector")

@@ -5,3 +5,5 @@ numpy
 pyyaml
 requests
 groq
+fpdf2
+imageio-ffmpeg

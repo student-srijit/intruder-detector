@@ -23,6 +23,7 @@ from .config import Config
 from .detector import PersonTracker
 from .faces import FaceGate
 from .groq_ai import GroqTriage
+from .recorder import Recorder
 from .rules import Event, RuleEngine
 from .sources import FrameSource, is_live_source, mask_url
 from .storage import EventStore
@@ -165,6 +166,34 @@ class Triage:
             finally:
                 self._q.task_done()
 
+    # ---------- evidence clip finished -> report ----------
+    def clip_ready(self, event_ids, clip_path: str, keyframes):
+        """Called by a camera's Recorder once the clip around an incident is written."""
+        self.store.set_clip(event_ids, clip_path)
+        if self.cfg.reports_enabled:
+            threading.Thread(target=self._make_report, args=(list(event_ids), clip_path), daemon=True,
+                             name="report").start()
+
+    def _make_report(self, event_ids, clip_path):
+        try:
+            time.sleep(1.5)                      # let the AI verdict / alert flags land in the DB first
+            rows = [self.store.get(i) for i in event_ids]
+            alerted = [r for r in rows if r and r.get("alerted")]
+            if not alerted:
+                return                           # AI judged it normal and it was suppressed: clip kept, no report
+            from .report import build_report
+            path = build_report(self.store, alerted[0]["id"], self.cfg.out_dir, clip_path)
+            if not path:
+                return
+            self.store.set_report(event_ids, path)
+            ev = alerted[0]
+            cap = (f"Incident report #{ev['id']} - {ev['type'].replace('_', ' ')} on {ev.get('camera') or 'camera'} "
+                   f"at {ev['ts'][11:19]}")
+            self.alerter.send_file(path, cap, "document")
+            self.alerter.send_file(clip_path, f"Evidence clip, incident #{ev['id']}", "video")
+        except Exception as e:  # noqa: BLE001
+            print(f"[report] failed: {e.__class__.__name__}: {e}")
+
     def drain(self):
         self._fast_q.join()
         self._q.join()
@@ -198,8 +227,15 @@ class CameraRunner:
         # for the web demo: newest RAW frame (every frame, so the picture is smooth) + latest detections to draw on it
         self.latest_frame = None
         self.overlay = ([], set(), {})
+        self.overlay_t = 0.0              # when `overlay` was computed (monotonic) and the one before it: lets the
+        self.overlay_prev, self.overlay_prev_t = [], 0.0   # console slide boxes along their velocity (no visible lag)
+        self._jpg_cache: dict = {}
         self.n_people = 0
         self.wall_offset = timedelta(0)   # demo "night mode": pretend the clock is shifted
+        self.rec = Recorder(cfg, name, on_clip=triage.clip_ready)
+        self._paths: dict = {}            # track id -> deque of (t, x_norm, y_norm): the movement trail for the report
+        self._t_now = 0.0
+        self._frame_wh = (1, 1)
 
     # ---------- shared per-frame logic ----------
     def reset_state(self):
@@ -207,6 +243,7 @@ class CameraRunner:
         self.tracker.reset()
         self.rules = RuleEngine(self.cfg)
         self._flagged.clear()
+        self._paths.clear()
         if self.faces is not None:
             self.faces.identity.clear()
             self.faces.attempts.clear()
@@ -237,12 +274,23 @@ class CameraRunner:
         path = os.path.join(self.cfg.out_dir, "snapshots", fname)
         cv2.imwrite(path, snap, [cv2.IMWRITE_JPEG_QUALITY, 90])
         ev.snapshot_path = path
+        pth = self._paths.get(ev.track_id)
+        if pth:
+            ev.meta = {"path": [[round(x, 4), round(y, 4), round(ti - self._t_now, 1)] for ti, x, y in pth],
+                       "frame": list(self._frame_wh), "seen_seconds": round(self._t_now - pth[0][0], 1)}
         ev.id = self.store.add(ev)
+        self.rec.mark(ev.id)
         self.triage.submit(ev)
 
     def _step(self, frame, t: float, wall: datetime, idx: int):
         H, W = frame.shape[:2]
         tracks = self.tracker(frame)
+        self._t_now, self._frame_wh = t, (W, H)
+        for tr in tracks:
+            ax, ay = tr.anchor
+            self._paths.setdefault(tr.track_id, deque(maxlen=400)).append((t, ax / W, ay / H))
+        if len(self._paths) > 40:                                           # forget people not seen for a minute
+            self._paths = {k: v for k, v in self._paths.items() if t - v[-1][0] < 60}
         events = self.rules.update(tracks, t, wall, (W, H))
         identities = {}
         if self.faces:
@@ -334,6 +382,7 @@ class CameraRunner:
                     continue
                 frame, last_seq = got
                 self.latest_frame = frame
+                self.rec.feed(frame)
                 if not src.live:
                     stop.wait(1.0 / src.fps)      # replay a file at real-time speed, like a camera would deliver it
                 now = time.monotonic()
@@ -350,7 +399,9 @@ class CameraRunner:
                 t = now - t0
                 wall = (sim0 + timedelta(seconds=t)) if sim0 else datetime.now() + self.wall_offset
                 tracks, events, identities, flagged = self._step(frame, t, wall, n_proc)
+                self.overlay_prev, self.overlay_prev_t = self.overlay[0], self.overlay_t
                 self.overlay, self.n_people = (tracks, flagged, identities), len(tracks)
+                self.overlay_t = time.monotonic()
                 if now - fps_t >= 5.0:
                     self.proc_fps, fps_t, fps_n = fps_n / (now - fps_t), now, 0
                 if self.keep_vis or cfg.save_live_video or on_frame:
@@ -367,6 +418,7 @@ class CameraRunner:
                         break
         finally:
             src.stop()
+            self.rec.close()
             if writer is not None:
                 writer.release()
         return {"processed": n_proc, "events": self.n_events - counted_before, "reconnects": src.reconnects}

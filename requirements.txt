@@ -3,6 +3,8 @@ opencv-python-headless
 numpy
 pyyaml
 requests
+fpdf2                # PDF incident reports
+imageio-ffmpeg       # bundles ffmpeg for evidence clips (not needed if ffmpeg is on PATH)
 groq
 # optional: face gate (authorized vs unknown)
 insightface
