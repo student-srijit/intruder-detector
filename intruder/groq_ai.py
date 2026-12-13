@@ -5,6 +5,8 @@ ask: is this actually a threat, or normal activity (staff, delivery, someone pas
 That second opinion is what cuts false alarms.
 
 Needs  GROQ_API_KEY  (free key: https://console.groq.com/keys).
+Optional backup: OPENROUTER_API_KEY (free key: https://openrouter.ai/keys). When Groq is rate-limited or failing, the same
+snapshot is sent to a free vision model on OpenRouter instead, so the AI check keeps working.
 Model is configurable (env GROQ_VISION_MODEL) because Groq rotates its model lineup; check
 https://console.groq.com/docs/vision for the current vision model ids.
 """
@@ -18,6 +20,7 @@ import threading
 import time
 
 import cv2
+import requests
 
 def parse_duration(text: str) -> float:
     """'17.032s' -> 17.0, '54m43.2s' -> 3283.2, '1h2m' -> 3720 (Groq's rate-limit reset headers)."""
@@ -42,6 +45,80 @@ Reply with ONLY a JSON object, no markdown:
   "reason": "<short justification>"}}"""
 
 
+# Free vision models on OpenRouter, in order of preference (ids change often: OPENROUTER_MODEL overrides, and the
+# list is checked against OpenRouter's live catalogue at start-up). Google models are deliberately not used.
+OPENROUTER_CANDIDATES = [
+    "meta/muse-ember-1.1:free",
+    "nvidia/nemotron-3.5-super-vl:free",
+]
+
+
+class OpenRouterBackup:
+    """Free-tier backup for Groq, plain HTTPS (no extra dependency). OpenAI-style chat API with image input."""
+    URL = "https://openrouter.ai/api/v1"
+
+    def __init__(self, key: str, model: str = ""):
+        self.key = key
+        self.models = [model] if model else list(OPENROUTER_CANDIDATES)
+        self.blocked_until = 0.0
+        self.calls = 0
+        self._pick_model(bool(model))
+
+    def _pick_model(self, forced: bool):
+        if forced:
+            return
+        try:   # keep only candidates that exist now; else any free model that accepts images
+            data = requests.get(f"{self.URL}/models", timeout=10).json().get("data", [])
+            live = {m["id"]: m for m in data}
+            ok = [m for m in self.models if m in live]
+            if not ok:
+                ok = [i for i, m in live.items() if i.endswith(":free") and not i.startswith("google/")
+                      and "image" in (m.get("architecture", {}).get("input_modalities") or [])][:4]
+            if ok:
+                self.models = ok
+        except Exception:  # noqa: BLE001
+            pass
+
+    @property
+    def model(self) -> str:
+        return self.models[0] if self.models else ""
+
+    def ask(self, prompt: str, b64: str) -> str | None:
+        if time.time() < self.blocked_until or not self.models:
+            return None
+        body = {"messages": [{"role": "user", "content": [
+                    {"type": "text", "text": prompt},
+                    {"type": "image_url", "image_url": {"url": f"data:image/jpeg;base64,{b64}"}}]}],
+                "temperature": 0.1,
+                "max_tokens": 1500,                       # the free models are reasoning models: they need room to think
+                "reasoning": {"effort": "low"}}
+        for _ in range(len(self.models)):
+            try:
+                r = requests.post(f"{self.URL}/chat/completions", timeout=45,
+                                  headers={"Authorization": f"Bearer {self.key}"},
+                                  json={**body, "model": self.model})
+            except Exception as e:  # noqa: BLE001
+                print(f"[openrouter] call failed: {e.__class__.__name__}")
+                return None
+            if r.status_code == 429:
+                self.blocked_until = time.time() + (900.0 if "per-day" in r.text.lower() or "per day" in r.text.lower() else 60.0)
+                print("[openrouter] rate limit reached: backup AI paused (events follow the rules only)")
+                return None
+            if r.status_code in (400, 404) and len(self.models) > 1:   # model retired / no image support: next one
+                print(f"[openrouter] {self.model} unavailable ({r.status_code}), trying the next free model")
+                self.models.append(self.models.pop(0))
+                continue
+            if r.status_code != 200:
+                print(f"[openrouter] call failed: HTTP {r.status_code} {r.text[:160]}")
+                return None
+            try:
+                self.calls += 1
+                return r.json()["choices"][0]["message"]["content"]
+            except (KeyError, IndexError, ValueError):
+                return None
+        return None
+
+
 class GroqTriage:
     def __init__(self, cfg):
         self.cfg = cfg
@@ -50,9 +127,16 @@ class GroqTriage:
         self._last_call = 0.0
         self._blocked_until = 0.0     # set when Groq says 429: stop calling until it lets us back in
         self.calls = 0
+        self.fallback = None
+        self.last_provider = ""
+        orkey = os.environ.get("OPENROUTER_API_KEY")
+        if cfg.groq_enabled and orkey:
+            self.fallback = OpenRouterBackup(orkey, os.environ.get("OPENROUTER_MODEL", ""))
+            print(f"[openrouter] backup AI on, model = {self.fallback.model or 'none found'}")
         key = os.environ.get("GROQ_API_KEY")
         if not (cfg.groq_enabled and key):
-            print("[groq] disabled (no GROQ_API_KEY or groq_enabled=False): alerts will use rules only")
+            if not self.fallback:
+                print("[groq] disabled (no GROQ_API_KEY or groq_enabled=False): alerts will use rules only")
             return
         try:
             from groq import Groq
@@ -70,7 +154,7 @@ class GroqTriage:
 
     @property
     def available(self) -> bool:
-        return self.client is not None
+        return self.client is not None or self.fallback is not None
 
     @staticmethod
     def _jpeg_b64(img, max_side=768) -> str:   # ~450 tokens/image instead of ~800: the free tier is token-limited
@@ -82,18 +166,34 @@ class GroqTriage:
         return base64.b64encode(buf.tobytes()).decode()
 
     def triage(self, image, event) -> dict | None:
-        """Returns {'threat_level','description','reason'} or None on failure."""
+        """Returns {'threat_level','description','reason'} or None on failure. Groq first; if Groq is rate-limited,
+        paused or failing, the free OpenRouter backup (when configured) gets the same snapshot."""
         if not self.available:
             return None
+        prompt = PROMPT.format(rule=event.type, details=event.details,
+                               zone=event.zone or "n/a", time=f"{event.ts:%Y-%m-%d %H:%M}")
+        res = self._groq(image, prompt) if self.client is not None else None
+        if res is not None:
+            self.last_provider = "groq"
+            return res
+        if self.fallback is not None:
+            with self._lock:
+                text = self.fallback.ask(prompt, self._jpeg_b64(image, self.cfg.groq_image_side))
+            res = self._parse(text)
+            if res is not None:
+                self.last_provider = "openrouter"
+                print(f"[ai] Groq unavailable: verdict came from OpenRouter ({self.fallback.model})")
+            return res
+        return None
+
+    def _groq(self, image, prompt) -> dict | None:
         with self._lock:  # serialize + rate-limit (free tier has per-minute caps)
             if time.time() < self._blocked_until:
-                return None            # paused after a 429: the caller falls back to rule-only behaviour
+                return None            # paused after a 429: the caller falls back (OpenRouter, else rules only)
             wait = self.cfg.groq_min_interval - (time.time() - self._last_call)
             if wait > 0:
                 time.sleep(wait)
             self._last_call = time.time()
-            prompt = PROMPT.format(rule=event.type, details=event.details,
-                                   zone=event.zone or "n/a", time=f"{event.ts:%Y-%m-%d %H:%M}")
             try:
                 resp = self.client.chat.completions.create(
                     model=self.cfg.groq_model,

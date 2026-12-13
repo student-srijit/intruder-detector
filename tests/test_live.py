@@ -321,6 +321,51 @@ def test_groq_rate_limit_pauses_instead_of_hammering():
     assert GroqTriage._pause_seconds(Err("tokens per day (TPD): Limit 200000", {})) == 900   # daily limit: long pause
 
 
+def test_openrouter_backup_takes_over_when_groq_is_rate_limited():
+    import intruder.groq_ai as g
+    from datetime import datetime
+    from intruder.rules import Event
+
+    class Err(Exception):
+        status_code = 429
+        response = type("R", (), {"headers": {}})()
+
+    class DeadGroq:
+        class chat:
+            class completions:
+                @staticmethod
+                def create(**kw):
+                    raise Err("tokens per day (TPD): Limit 200000")
+
+    sent = []
+
+    class Resp:
+        status_code = 200
+        text = ""
+        def json(self):
+            return {"choices": [{"message": {"content": '{"threat_level":"high","description":"person at the door","reason":"r"}'}}]}
+
+    real_post = g.requests.post
+    g.requests.post = lambda url, **kw: (sent.append((url, kw["json"]["model"], kw["headers"]["Authorization"])) or Resp())
+    try:
+        os.environ["OPENROUTER_API_KEY"] = "test-key"
+        os.environ["OPENROUTER_MODEL"] = "some/free-model:free"      # forced: no catalogue lookup in the test
+        ai = g.GroqTriage(load_config(None, groq_min_interval=0))
+        assert ai.fallback is not None and ai.available
+        ai.client = DeadGroq()
+        ev = Event("restricted_zone", 1, datetime(2026, 12, 13, 14, 0), "z", "high", "d")
+        img = np.zeros((60, 80, 3), np.uint8)
+        r = ai.triage(img, ev)                                      # Groq 429 -> OpenRouter answers
+        assert r and r["threat_level"] == "high" and ai.last_provider == "openrouter"
+        assert sent[0][0].endswith("/chat/completions") and sent[0][1] == "some/free-model:free"
+        r = ai.triage(img, ev)                                      # Groq now paused: straight to OpenRouter
+        assert r and len(sent) == 2
+    finally:
+        g.requests.post = real_post
+        os.environ.pop("OPENROUTER_API_KEY", None)
+        os.environ.pop("OPENROUTER_MODEL", None)
+
+
 def test_phone_pushes_frames_and_appears_as_a_camera():
     import json
     import threading
