@@ -23,6 +23,9 @@ WHAT = {
     "after_hours": "A person was present during the off-hours window. The site should be empty at this time.",
     "possible_fall": "A person appeared to be lying on the ground (possible fall or collapse).",
     "unknown_person": "A person whose face is not in the authorised list was detected.",
+    "unusual_location": "A person was somewhere nobody has been during the learned normal for this camera{zone}.",
+    "unusual_time": "A person was active at a time of day when this camera almost never sees anyone.",
+    "unusual_speed": "A person moved much faster than anyone normally does here (running).",
     "camera_offline": "The camera stopped sending video (power cut, cable pulled, or the lens covered).",
 }
 SEV_RGB = {"high": (200, 30, 30), "medium": (210, 120, 0), "low": (60, 130, 60)}

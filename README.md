@@ -119,7 +119,21 @@ python demo.py --public --login --no-browser     # accounts + sign-in, no sample
 * **Smoother picture:** boxes are slid along their motion to the current frame and every frame is encoded once for all
   viewers (the thumbnails use a smaller size), so the overlay no longer trails the people.
 
-### Android app "Intruder Guard" 3.1 (APK): monitor + phone-as-camera
+### Learn normal: anomaly detection with no zones
+Every camera learns **its own normal** from what it sees and then flags what does not fit (`baseline.py`):
+* **Where** people normally are (a 16x12 floor heatmap per part of the day) -> `unusual_location`: somebody in a spot nobody
+  has used during the learned normal (a few seconds of dwell are required, once per person).
+* **When** (share of activity per 4-hour part of the day, used after 24 h of learning) -> `unusual_time`.
+* **How fast** (body-heights per second; walking is ~1) -> `unusual_speed`: running or sudden fast movement. A site where
+  people run a lot (gym) raises its own limit automatically.
+New cameras of the live service start a 24 h learning session by themselves; or choose 5 min (demo) / 1 h / 24 h / 1 week
+(web: *Learn normal* button under each camera, with a "show learned normal on the picture" heatmap; app: Live view -> Learn
+normal). Nothing unusual is flagged while it is still learning, and a camera that sees no people keeps learning until it has.
+Safeguards: anomalies are **never** learned as normal, a spot nobody has used stays unusual however long somebody lingers, and
+marking an anomaly **False alarm** teaches the model that it was normal (human in the loop). Anomalies go through the same AI
+triage and PDF report as everything else. Models are kept in `data/baselines/` and survive restarts.
+
+### Android app "Intruder Guard" 3.2 (APK): monitor + phone-as-camera
 `web/IntruderGuard.apk` (source in `android/`, plain Java, no dependencies). **No server address or codes to type:** the
 app finds the service by itself, you just sign in (or create the owner account on first run). A 401 from the server signs
 you out cleanly; the app remembers the server and reconnects on its own. Manual connect (`intruderguard://connect?url=`)

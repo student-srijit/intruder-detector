@@ -192,6 +192,30 @@ class DemoApp:
                  for e in self.mon.store.recent(200) if e.get("camera") == name and e.get("clip") and os.path.isfile(e["clip"])]
         return {"mode": r.rec.mode, "can_record": r.rec.ffmpeg is not None, "segments": segs[:60], "clips": clips[:30]}
 
+    def set_baseline(self, name: str, action: str, minutes: float = 0.0):
+        r = self.mon.runners.get(name)
+        if r is None:
+            raise ValueError("no such camera")
+        if action == "learn":
+            r.base.start_learning(minutes or 60.0)
+        elif action == "stop":
+            r.base.stop_learning()
+        elif action == "reset":
+            r.base.reset()
+        else:
+            raise ValueError("action must be learn, stop or reset")
+        r.base.save()
+
+    def teach_from_review(self, ev_id: int):
+        """'False alarm' on an unusual-activity event: tell that camera's baseline it was normal."""
+        ev = self.mon.store.get(ev_id)
+        r = self.mon.runners.get((ev or {}).get("camera", ""))
+        if ev and r and str(ev["type"]).startswith("unusual_"):
+            try:
+                r.base.teach(json.loads(ev.get("meta") or "{}"))
+            except ValueError:
+                pass
+
     def set_night(self, name: str, on: bool):
         r = self.mon.runners.get(name)
         if r is None:
@@ -213,7 +237,7 @@ class DemoApp:
                     os.path.basename(c.source) if not is_live_source(c.source) else mask_url(c.source)),
                 "status": st["status"], "fps": round(st["fps"], 1), "people": r.n_people,
                 "reconnects": st["reconnects"], "night": r.night, "loop": c.loop,
-                "record": r.rec.mode, "can_record": r.rec.ffmpeg is not None,
+                "record": r.rec.mode, "can_record": r.rec.ffmpeg is not None, "normal": r.base.status(),
                 "zones": [{"name": z.name, "kind": z.kind, "polygon": z.polygon} for z in r.cfg.zones],
             })
         events = []
@@ -464,6 +488,11 @@ def make_handler(app: DemoApp):
                         return self._file(full, "application/pdf",
                                           {"Content-Disposition": f'inline; filename="incident_{ev_id}.pdf"'})
                     return self._send(500, b"could not build the report", "text/plain")
+                if path == "/api/baseline":
+                    r = app.mon.runners.get(parse_qs(urlparse(self.path).query).get("camera", [""])[0])
+                    if r is None:
+                        return self._json({"error": "no such camera"}, 404)
+                    return self._json(dict(r.base.status(), heat=r.base.heat(), gw=16, gh=12))
                 if path == "/api/footage":
                     return self._json(app.footage(parse_qs(urlparse(self.path).query).get("camera", [""])[0]))
                 if path in ("/app", "/IntruderGuard.apk") and os.path.isfile(APK_PATH):
@@ -595,6 +624,9 @@ def make_handler(app: DemoApp):
                         return self._json(app.ai_zones(body["camera"], body.get("description", ""), body.get("kind", "restricted")))
                     except RuntimeError as e:
                         return self._json({"error": str(e)}, 503)
+                if path == "/api/baseline":
+                    app.set_baseline(body["camera"], body.get("action", "learn"), float(body.get("minutes") or 0))
+                    return self._json({"ok": True})
                 if path == "/api/record":
                     app.set_record(body["camera"], body.get("mode", "events"))
                     return self._json({"ok": True})
@@ -603,6 +635,8 @@ def make_handler(app: DemoApp):
                     return self._json({"ok": True})
                 if path == "/api/review":
                     app.mon.store.set_review(int(body["id"]), body["review"])
+                    if body["review"] == "false_alarm":
+                        app.teach_from_review(int(body["id"]))
                     return self._json({"ok": True})
                 if path == "/api/test_alert":
                     if not admin:

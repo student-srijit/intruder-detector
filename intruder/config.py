@@ -99,6 +99,14 @@ class Config:
     groq_max_per_hour: int = 60        # live: rolling cap on Groq calls (free-tier friendly); rule-only alerts beyond it
     alert_min_interval: float = 1.2    # seconds between Telegram sends (Telegram rate-limits a chat to ~1 msg/s)
     health_interval: float = 5.0       # how often camera health is written for the dashboard
+    # --- learn-normal anomaly detection (see baseline.py) ---
+    anomaly_enabled: bool = True
+    learn_hours: float = 24.0          # a new camera learns its normal for this long, then arms itself (0 = do not auto-start)
+    baseline_min_seconds: float = 40.0 # person-seconds needed before the model is trusted (an empty camera keeps learning)
+    time_model_hours: float = 24.0     # the time-of-day model is only used after this much learning (needs a full day)
+    run_speed: float = 2.6             # body-heights/s above which movement counts as running (walking ~1)
+    loc_seconds: float = 1.5           # how long somebody must stay in a never-visited spot before it is flagged
+    baseline_dir: str = ""             # where the learned models are kept ("" = not saved); demo.py uses data/baselines
     # --- evidence footage + incident reports ---
     record_mode: str = "events"        # events = a clip around every incident | continuous = + 24/7 segments | off
     clip_pre_seconds: float = 8.0      # footage kept from BEFORE the event

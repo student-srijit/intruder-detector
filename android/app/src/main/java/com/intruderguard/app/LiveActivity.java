@@ -26,6 +26,7 @@ public class LiveActivity extends Activity implements Hub.Listener {
     private JSONArray zones = new JSONArray();
     private String recMode = "events";
     private boolean canRecord = true;
+    private JSONObject normal = new JSONObject();
 
     static void open(Context c, String name) { c.startActivity(new Intent(c, LiveActivity.class).putExtra("name", name)); }
 
@@ -63,8 +64,9 @@ public class LiveActivity extends Activity implements Hub.Listener {
         r1.addView(UI.ghost(this, "Night mode", v -> toggleNight()), UI.weight(1, 0, 0, 4, 0));
         r1.addView(UI.ghost(this, "Footage", v -> footageDialog()), UI.weight(1, 4, 0, 4, 0));
         r1.addView(UI.ghost(this, "AI zones", v -> aiZoneDialog()), UI.weight(1, 4, 0, 0, 0));
-        r2.addView(UI.ghost(this, "Draw zones by hand (console)", v -> startActivity(new Intent(this, ConsoleActivity.class))), UI.weight(1, 0, 0, 4, 0));
-        r2.addView(UI.ghost(this, "Clear zones", v -> clearZones()), UI.weight(1, 4, 0, 0, 0));
+        r2.addView(UI.ghost(this, "Draw (console)", v -> startActivity(new Intent(this, ConsoleActivity.class))), UI.weight(1, 0, 0, 4, 0));
+        r2.addView(UI.ghost(this, "Clear zones", v -> clearZones()), UI.weight(1, 4, 0, 4, 0));
+        r2.addView(UI.ghost(this, "Learn normal", v -> normalDialog()), UI.weight(1, 4, 0, 0, 0));
         bottom.addView(r1, UI.lp(UI.MATCH, 48));
         bottom.addView(r2, UI.lp(UI.MATCH, 48, 0, 8, 0, 0));
         f.addView(bottom, new FrameLayout.LayoutParams(UI.MATCH, UI.WRAP, Gravity.BOTTOM));
@@ -136,6 +138,24 @@ public class LiveActivity extends Activity implements Hub.Listener {
                 })).setNegativeButton("Cancel", null).show();
     }
 
+    private String normalText() {
+        String st = normal.optString("state", "off");
+        if ("armed".equals(st)) return "Armed: it knows what is normal here and flags unusual locations, running" + (normal.optBoolean("time_model") ? " and unusual times." : " (unusual times need 24 h of learning).");
+        if ("learning".equals(st)) return normal.optBoolean("waiting_for_people") ? "Learning: time is up, but it has seen too few people yet." : "Learning " + Math.round(normal.optDouble("progress") * 100) + "%. Let people move around as usual; nothing unusual is flagged until it is armed.";
+        return "Not learning. Teach it what is normal and it flags everything that is not, with no zones.";
+    }
+
+    /** The camera learns its own normal (where, when, how fast people move) and then flags what does not fit. */
+    private void normalDialog() {
+        final String[] labels = {"Learn for 5 minutes (demo)", "Learn for 1 hour", "Learn for 24 hours (recommended)", "Learn for 1 week", "Arm now with what it has seen", "Forget everything"};
+        final double[] mins = {5, 60, 1440, 10080, 0, 0};
+        final String[] acts = {"learn", "learn", "learn", "learn", "stop", "reset"};
+        new AlertDialog.Builder(this).setTitle("Learn normal").setMessage(normalText()).setItems(labels, (d, w) ->
+                Net.async(() -> Net.post("/api/baseline", new JSONObject().put("camera", name).put("action", acts[w]).put("minutes", mins[w])), (ok, err) -> {
+                    if (err != null) toast(fail(err)); else Toast.makeText(this, labels[w], Toast.LENGTH_SHORT).show();
+                })).setNegativeButton("Close", null).show();
+    }
+
     private void footageDialog() {
         if (!canRecord) { toast("Recording needs ffmpeg on the server (it is not installed there)."); return; }
         final String[] modes = {"events", "continuous", "off"};
@@ -198,7 +218,9 @@ public class LiveActivity extends Activity implements Hub.Listener {
             zones = c.optJSONArray("zones") != null ? c.optJSONArray("zones") : new JSONArray();
             recMode = c.optString("record", "events");
             canRecord = c.optBoolean("can_record", true);
-            info.setText(c.optString("status") + "  |  " + c.optDouble("fps") + " fps  |  " + c.optInt("people") + " people" + (night ? "  |  night mode" : ""));
+            normal = c.optJSONObject("normal") != null ? c.optJSONObject("normal") : new JSONObject();
+            info.setText(c.optString("status") + "  |  " + c.optDouble("fps") + " fps  |  " + c.optInt("people") + " people" + (night ? "  |  night mode" : "")
+                    + ("armed".equals(normal.optString("state")) ? "  |  normal: armed" : "learning".equals(normal.optString("state")) ? "  |  learning " + Math.round(normal.optDouble("progress") * 100) + "%" : ""));
         }
     }
 

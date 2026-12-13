@@ -113,7 +113,8 @@ decides if it is a real threat; normal activity is filtered out so a person only
 "use strict";
 const $ = (id) => document.getElementById(id);
 const TYPE = {restricted_zone:"Restricted-zone entry", loitering:"Loitering", after_hours:"After-hours presence",
-              possible_fall:"Possible fall", unknown_person:"Unknown person"};
+              possible_fall:"Possible fall", unknown_person:"Unknown person",
+              unusual_location:"Unusual location (never seen here)", unusual_time:"Unusual time of day", unusual_speed:"Running / sudden fast movement"};
 let CAN_EDIT = false, LAST = null, SIGNUP = false, REGISTER = false;
 const _qt = new URLSearchParams(location.search).get("t");          // the Android app opens the console already signed in
 if (_qt) { localStorage.setItem("token", _qt); history.replaceState(null, "", location.pathname); }
@@ -204,8 +205,9 @@ function buildCard(name) {
   const head = el("header", {style: "display:flex;flex-wrap:wrap;justify-content:space-between;align-items:center"},
                   [el("h3", {}, [dot, title, meta]), tools]);
   const aibar = el("div", {class: "zonebar"}), fbar = el("div", {class: "zonebar", style: "display:none;flex-direction:column;align-items:flex-start"});
-  const root = el("div", {class: "card"}, [head, stage, zonebar, aibar, fbar]);
-  const c = {name, root, img, canvas, stage, dot, meta, tools, zonebar, aibar, fbar, pts: null, cam: null, proposal: null};
+  const nbar = el("div", {class: "zonebar", style: "display:none;flex-wrap:wrap"});
+  const root = el("div", {class: "card"}, [head, stage, zonebar, aibar, nbar, fbar]);
+  const c = {name, root, img, canvas, stage, dot, meta, tools, zonebar, aibar, nbar, fbar, pts: null, cam: null, proposal: null, heat: null, showHeat: false};
   canvas.addEventListener("click", (e) => {
     if (!c.pts) return; const r = canvas.getBoundingClientRect();
     c.pts.push([(e.clientX - r.left) / r.width, (e.clientY - r.top) / r.height]); drawCanvas(c); renderTools(c);
@@ -216,6 +218,13 @@ function buildCard(name) {
 function drawCanvas(c) {
   const cv = c.canvas, w = cv.clientWidth, h = cv.clientHeight; cv.width = w; cv.height = h;
   const g = cv.getContext("2d"); g.clearRect(0, 0, w, h);
+  if (c.showHeat && c.heat) {                                // learned normal: green = where people usually are
+    const gh = c.heat.length, gw = c.heat[0].length;
+    for (let y = 0; y < gh; y++) for (let x = 0; x < gw; x++) {
+      const v = c.heat[y][x]; if (v <= 0.03) continue;
+      g.fillStyle = "rgba(60,220,120," + (0.1 + 0.4 * v).toFixed(2) + ")"; g.fillRect(x * w / gw, y * h / gh, w / gw + 1, h / gh + 1);
+    }
+  }
   for (const z of (c.proposal || [])) {                      // zones the AI proposes: dashed, until the person applies them
     g.setLineDash([8, 5]); g.lineWidth = 2.5; g.strokeStyle = z.kind === "restricted" ? "#ff6b6b" : "#ffd37a";
     g.fillStyle = z.kind === "restricted" ? "rgba(255,80,80,.22)" : "rgba(255,211,122,.2)"; g.beginPath();
@@ -254,6 +263,10 @@ function renderTools(c) {
       sel.addEventListener("change", async () => { try { await api("/api/record", {camera: c.name, mode: sel.value}); toast("Footage: " + sel.options[sel.selectedIndex].text); } catch (e) { toast(e.message); } });
       return sel; })(),
     el("button", {text: "Footage", onclick: () => toggleFootage(c)}),
+    (() => { const n = cam.normal || {state: "off"};
+      return el("button", {class: n.state === "armed" ? "on" : "", title: "The camera learns what is normal here and flags what is not (no zones needed)",
+        text: n.state === "armed" ? "Normal: armed" : n.state === "learning" ? "Learning normal " + Math.round(n.progress * 100) + "%" : "Learn normal",
+        onclick: () => toggleNormal(c)}); })(),
     el("button", {class: cam.night ? "on" : "", text: cam.night ? "Night mode ON" : "Night mode",
                   title: "Pretend it is 23:30 so the after-hours rule can be shown in daylight",
                   onclick: async () => { try { await api("/api/night", {camera: c.name, on: !cam.night}); } catch (e) { toast(e.message); } }}),
@@ -288,6 +301,34 @@ function renderAiBar(c) {
     el("button", {text: "AI outlines it", onclick: () => run(inp.value)}),
     el("button", {text: "Find sensitive areas", title: "The AI looks for doors, safes, counters ... by itself", onclick: () => run("")}));
 }
+function toggleNormal(c) {
+  const b = c.nbar; if (b.style.display !== "none") { b.style.display = "none"; c.showHeat = false; drawCanvas(c); return; }
+  b.style.display = "flex"; renderNormal(c);
+}
+async function refreshHeat(c) {
+  try {
+    const r = await (await fetch(withT("/api/baseline?camera=" + encodeURIComponent(c.name)), {headers: TOKEN ? {"Authorization": "Bearer " + TOKEN} : {}})).json();
+    c.heat = r.heat; drawCanvas(c);
+  } catch (e) { /* ignore */ }
+}
+function renderNormal(c) {
+  const b = c.nbar, n = (c.cam && c.cam.normal) || {state: "off"};
+  const act = (label, body, title) => el("button", {text: label, title: title || "", onclick: async () => {
+    try { await api("/api/baseline", Object.assign({camera: c.name}, body)); toast("Done"); setTimeout(() => renderNormal(c), 600); } catch (e) { toast(e.message); } }});
+  const status = n.state === "armed"
+    ? "Armed: it knows what is normal here (" + Math.round(n.person_seconds) + " person-seconds learned) and flags unusual locations and running" + (n.time_model ? ", and unusual times of day." : "; unusual times of day need 24 h of learning.")
+    : n.state === "learning"
+      ? (n.waiting_for_people ? "Learning: time is up but it has seen too few people yet; it keeps watching." : "Learning " + Math.round(n.progress * 100) + "%: let people move around as usual. Nothing unusual is flagged until it is armed.")
+      : "Not learning. Teach it what is normal and it will flag everything that is not, with no zones.";
+  const heat = el("input", {type: "checkbox", ...(c.showHeat ? {checked: ""} : {})});
+  heat.addEventListener("change", () => { c.showHeat = heat.checked; if (c.showHeat) refreshHeat(c); else drawCanvas(c); });
+  b.replaceChildren(el("span", {class: "meta", style: "flex-basis:100%", text: status}),
+    ...(CAN_EDIT ? [el("span", {class: "meta", text: "Learn for:"}), act("5 min (demo)", {action: "learn", minutes: 5}), act("1 hour", {action: "learn", minutes: 60}),
+      act("24 hours", {action: "learn", minutes: 1440}, "recommended for a real site"), act("1 week", {action: "learn", minutes: 10080}),
+      n.state === "learning" ? act("Arm now", {action: "stop"}, "stop learning and use what it has") : null,
+      act("Forget", {action: "reset"}, "delete everything it learned")] : []),
+    el("label", {class: "meta", style: "margin-left:8px"}, [heat, document.createTextNode(" show learned normal on the picture")]));
+}
 async function toggleFootage(c) {
   const f = c.fbar; if (f.style.display !== "none") { f.style.display = "none"; return; }
   f.style.display = "flex"; f.replaceChildren(el("span", {class: "meta", text: "Loading..."}));
@@ -319,7 +360,9 @@ function renderCams(s) {
     c.meta.textContent = cam.status === "online"
       ? `${cam.source} | ${cam.fps} fps | people in view: ${cam.people}` : `${cam.source} | ${cam.status}${cam.reconnects ? " | reconnects " + cam.reconnects : ""}`;
     const sig = JSON.stringify([cam.zones, cam.night, CAN_EDIT, !!c.pts, cam.record, cam.can_record]);
-    if (c._sig !== sig) { c._sig = sig; renderZoneBar(c); renderTools(c); renderAiBar(c); }
+    const nrm = cam.normal ? cam.normal.state + Math.round(cam.normal.progress * 20) : "";
+    if (c._sig !== sig + nrm) { c._sig = sig + nrm; renderZoneBar(c); renderTools(c); renderAiBar(c); if (c.nbar.style.display !== "none") renderNormal(c); }
+    if (c.showHeat && Date.now() - (c._heatAt || 0) > 10000) { c._heatAt = Date.now(); refreshHeat(c); }
   }
   for (const [name, c] of cards) if (!seen.has(name)) { c.root.remove(); cards.delete(name); }
   if (!s.cameras.length && !$("nocam")) root.append(el("div", {id: "nocam", class: "empty", text: "No camera yet. Add a webcam, a phone, a CCTV stream or a demo clip below."}));

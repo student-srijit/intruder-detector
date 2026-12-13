@@ -8,7 +8,7 @@ import os
 
 ROOT = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..")
 MODULES = ["config.py", "detector.py", "rules.py", "faces.py", "groq_ai.py", "storage.py", "alerts.py", "sources.py",
-           "pipeline.py", "monitor.py", "accounts.py", "webapp.py", "recorder.py", "report.py", "zone_ai.py"]
+           "pipeline.py", "monitor.py", "accounts.py", "webapp.py", "recorder.py", "report.py", "zone_ai.py", "baseline.py"]
 CLIPS = {"thief_window_31379": 31379, "NORMAL_workers_hallway_23696": 23696, "two_thieves_data_center_23703": 23703,
          "balaclava_steals_from_car_31363": 31363, "thief_steals_purse_street_31359": 31359}
 cells = []

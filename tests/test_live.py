@@ -451,6 +451,10 @@ def test_new_camera_has_no_zones_and_incident_gets_clip_report_and_ai_zone():
         st = json.loads(call("/api/state")[1])
         assert st["cameras"][0]["zones"] == []                                   # production: NO built-in zones
         assert st["cameras"][0]["record"] == "events"
+        assert st["cameras"][0]["normal"]["state"] == "learning"                 # a new camera starts learning its normal by itself
+        call("/api/baseline", {"camera": "cam-x", "action": "learn", "minutes": 5})
+        bl = json.loads(call("/api/baseline?camera=cam-x")[1])
+        assert bl["state"] == "learning" and bl["minutes"] == 5 and len(bl["heat"]) == 12 and len(bl["heat"][0]) == 16
         call("/api/record", {"camera": "cam-x", "mode": "continuous"})
         assert json.loads(call("/api/state")[1])["cameras"][0]["record"] == "continuous"
         call("/api/record", {"camera": "cam-x", "mode": "events"})
@@ -484,6 +488,62 @@ def test_new_camera_has_no_zones_and_incident_gets_clip_report_and_ai_zone():
         srv.shutdown()
         mon.stop.set()
         time.sleep(1)
+
+
+def test_learn_normal_flags_unusual_location_speed_and_learns_from_feedback():
+    from datetime import datetime, timedelta
+    from intruder.baseline import Baseline
+    cfg = load_config(None, baseline_min_seconds=5, loc_seconds=1.0, learn_hours=0, time_model_hours=1000)
+    path = os.path.join(TMP, "base", "cam.json")
+    b = Baseline(cfg, "cam", path)
+    W, H = 640, 480
+    wall0 = datetime(2026, 12, 14, 10, 0, 0)
+    clock = {"t": 0.0}
+
+    def step(box, tid=1):
+        clock["t"] += 0.1
+        ev = b.observe([Track(tid, box, 0.9)], clock["t"], wall0 + timedelta(seconds=clock["t"]), (W, H))
+        return [e for e in ev]
+
+    def stand(cx, cy, seconds, tid=1, bw=40, bh=100):
+        out = []
+        for i in range(int(seconds * 10)):
+            x, y = cx + 8 * math.sin(i / 7.0), cy + 6 * math.cos(i / 9.0)       # small natural sway
+            out += step((x - bw / 2, y - bh, x + bw / 2, y), tid)
+        return out
+
+    import math
+    assert b.state == "off" and step((100, 100, 140, 200)) == []                 # not learning: silent
+    b.start_learning(1.0)
+    for i in range(14):                                                           # two minutes of ordinary life near the left
+        stand(120 + (i % 3) * 30, 340 + (i % 2) * 40, 8.0, tid=100 + i)
+    st = b.status()
+    assert st["state"] == "armed" and st["progress"] == 1.0, st
+    assert stand(150, 360, 6.0, tid=200) == []                                    # normal place: nothing
+    evs = stand(560, 150, 4.0, tid=201)                                           # where nobody has ever been
+    assert [e.type for e in evs] == ["unusual_location"] and evs[0].meta["kind"] == "location", evs
+    assert b.G[int(150 / H * 12)][int(560 / W * 16)] < 1.0                      # and it was NOT learned as normal
+    assert stand(560, 150, 20.0, tid=201) == []                                   # same person: no repeat spam
+    # running: 3 body-heights per second (walking is ~1)
+    out = []
+    for i in range(20):
+        x = 30 + i * 30                                                           # 300 px/s with a 100 px body = 3 body-heights/s
+        out += step((x - 20, 380 - 100, x + 20, 380), tid=300)
+    assert any(e.type == "unusual_speed" for e in out), "running was not flagged"
+    # a person marks the unusual spot as a false alarm -> it becomes normal
+    b.teach(evs[0].meta)
+    assert stand(560, 150, 4.0, tid=400) == []
+    # persistence
+    b.save()
+    b2 = Baseline(cfg, "cam", path)
+    assert b2.state == "armed" and abs(b2.G.sum() - b.G.sum()) < 1.0 and len(b2.heat()) == 12
+    # an empty camera never arms on time alone
+    e = Baseline(cfg, "empty")
+    e.start_learning(1.0)
+    for i in range(700):
+        clock["t"] += 0.1
+        e.observe([], clock["t"], wall0, (W, H))
+    assert e.status()["state"] == "learning" and e.status()["waiting_for_people"]
 
 
 def test_public_cloud_mode_guest_limits_and_admin_key():

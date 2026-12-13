@@ -147,6 +147,9 @@ final class UI {
             case "after_hours": return "After-hours presence";
             case "possible_fall": return "Possible fall";
             case "unknown_person": return "Unknown person";
+            case "unusual_location": return "Unusual location";
+            case "unusual_time": return "Unusual time of day";
+            case "unusual_speed": return "Running / fast movement";
             default: return t == null ? "Event" : t.replace('_', ' ');
         }
     }

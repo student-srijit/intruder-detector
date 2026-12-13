@@ -66,14 +66,15 @@ def main():
 
     if not a.keep and os.path.isdir(a.out):
         shutil.rmtree(a.out, ignore_errors=True)       # every demo starts with an empty event list
-    over = {"out_dir": a.out, "model": a.model, "target_fps": a.target_fps, "after_hours_enabled": True,
+    login = a.login or bool(os.environ.get("REQUIRE_LOGIN"))
+    over = {"baseline_dir": os.path.join(a.data_dir, "baselines"), "learn_hours": 24.0 if login else 0.0,   # learned models survive restarts
+            "out_dir": a.out, "model": a.model, "target_fps": a.target_fps, "after_hours_enabled": True,
             "after_hours_start": "22:00", "after_hours_end": "06:00"}
     if a.no_groq:
         over["groq_enabled"] = False
     cfg = load_config(a.config, **over)
 
     mon = Monitor(cfg, allow_empty=True)
-    login = a.login or bool(os.environ.get("REQUIRE_LOGIN"))
     accounts = Accounts(os.path.join(a.data_dir, "accounts.db"), allow_signup=not a.closed_signup,
                                          require_approval=not a.open_signup) if login else None
     # a login (production-style) service shows only real cameras; sample clips are for the open demo console

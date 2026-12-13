@@ -23,6 +23,7 @@ from .config import Config
 from .detector import PersonTracker
 from .faces import FaceGate
 from .groq_ai import GroqTriage
+from .baseline import Baseline, baseline_path
 from .recorder import Recorder
 from .rules import Event, RuleEngine
 from .sources import FrameSource, is_live_source, mask_url
@@ -233,6 +234,9 @@ class CameraRunner:
         self.n_people = 0
         self.wall_offset = timedelta(0)   # demo "night mode": pretend the clock is shifted
         self.rec = Recorder(cfg, name, on_clip=triage.clip_ready)
+        self.base = Baseline(cfg, name, baseline_path(cfg, name))      # learns this camera's normal; flags what does not fit
+        if cfg.anomaly_enabled and cfg.learn_hours > 0 and self.base.state == "off":
+            self.base.start_learning(cfg.learn_hours * 60)
         self._paths: dict = {}            # track id -> deque of (t, x_norm, y_norm): the movement trail for the report
         self._t_now = 0.0
         self._frame_wh = (1, 1)
@@ -292,6 +296,7 @@ class CameraRunner:
         if len(self._paths) > 40:                                           # forget people not seen for a minute
             self._paths = {k: v for k, v in self._paths.items() if t - v[-1][0] < 60}
         events = self.rules.update(tracks, t, wall, (W, H))
+        events += self.base.observe(tracks, t, wall, (W, H), set(self._flagged))
         identities = {}
         if self.faces:
             for tr in self.faces.update(tracks, frame, idx):
@@ -419,6 +424,7 @@ class CameraRunner:
         finally:
             src.stop()
             self.rec.close()
+            self.base.save()
             if writer is not None:
                 writer.release()
         return {"processed": n_proc, "events": self.n_events - counted_before, "reconnects": src.reconnects}
