@@ -1,0 +1,7 @@
+# Cloud (Hugging Face Spaces, CPU). torch/torchvision (CPU build) are installed separately in the Dockerfile.
+ultralytics>=8.3
+opencv-python-headless
+numpy
+pyyaml
+requests
+groq

@@ -1,0 +1,12 @@
+ultralytics>=8.3
+opencv-python-headless
+numpy
+pyyaml
+requests
+groq
+# optional: face gate (authorized vs unknown)
+insightface
+onnxruntime-gpu   # use plain "onnxruntime" on CPU-only machines
+# dashboard (run on your laptop)
+streamlit
+pandas

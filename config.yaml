@@ -1,0 +1,57 @@
+# Zones are normalized (0..1) polygons: x = fraction of width, y = fraction of height.
+# "restricted": any person whose FEET enter it triggers an event.
+# "watch":      only loitering (staying > loiter_seconds) triggers.
+model: yolov8s.pt        # yolov8n.pt for CPU, yolov8s/m for T4
+imgsz: 640
+conf: 0.35
+
+loiter_seconds: 8
+zone_min_seconds: 0.5
+after_hours_enabled: true
+after_hours_start: "22:00"
+after_hours_end: "06:00"
+after_hours_cooldown: 300   # one after-hours alert per camera per 5 min, not one per person
+fall_enabled: true
+event_cooldown: 20
+
+groq_enabled: true
+suppress_low_threat: true
+# These always alert immediately; the AI only adds its opinion afterwards. Everything else is filtered by the AI.
+always_alert_types: [restricted_zone, after_hours]
+
+zones:
+  - name: restricted_area
+    kind: restricted
+    polygon: [[0.55, 0.30], [0.98, 0.30], [0.98, 0.98], [0.55, 0.98]]
+  - name: watch_area
+    kind: watch
+    polygon: [[0.02, 0.55], [0.45, 0.55], [0.45, 0.98], [0.02, 0.98]]
+
+# ---------------------------------------------------------------------------------------------
+# LIVE CCTV  ->  python run.py --cameras
+# Each camera has its own name, stream URL and (optionally) its own zones. Zones not given here fall back
+# to the top-level `zones:` above. Keep passwords OUT of this file: use ${ENV_VAR} and set the variable
+# in your shell / Windows "Environment Variables" (e.g.  setx CAM1_PASS "secret").
+# Use the camera's SUB stream (low-res); the detector only needs ~5 fps, a 640x360..1280x720 image is plenty.
+# Find your URL in the camera's web UI, test it first:  python tools/test_camera.py "<url>"
+# Draw zones with the mouse:  python tools/draw_zones.py --image test_frame.jpg
+# ---------------------------------------------------------------------------------------------
+target_fps: 5              # frames/sec analysed per camera
+offline_alert_seconds: 120 # Telegram notice if a camera stays offline this long (0 = off)
+retention_days: 14         # auto-delete old snapshots/events (events you mark "real" are kept)
+groq_max_per_hour: 60      # rolling cap on Groq calls (free tier)
+
+# cameras:
+#   - name: front_gate
+#     source: rtsp://admin:${CAM1_PASS}@192.168.1.10:554/stream2
+#     zones:                                   # optional, this camera only
+#       - name: gate_area
+#         kind: restricted
+#         polygon: [[0.30, 0.40], [0.95, 0.40], [0.95, 0.98], [0.30, 0.98]]
+#   - name: warehouse
+#     source: rtsp://admin:${CAM2_PASS}@192.168.1.11:554/cam/realmonitor?channel=1&subtype=1
+#   - name: usb_cam
+#     source: 0                                # a USB webcam
+#   - name: spare
+#     source: rtsp://...
+#     enabled: false

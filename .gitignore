@@ -1,0 +1,25 @@
+__pycache__/
+*.pyc
+out/
+out_test/
+*.pt
+*.avi
+*.mp4
+authorized_faces/
+.env
+
+demo_out/
+demo_zones.json
+
+android/.gradle/
+android/build/
+android/app/build/
+android/local.properties
+
+# local-only
+demo_out_public/
+notebooks/run*_outputs*.ipynb
+notebooks/*_backup.ipynb
+__pycache__/
+android/.gradle/
+android/build/

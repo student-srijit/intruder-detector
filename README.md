@@ -1,0 +1,161 @@
+# AI Intruder Detector
+
+Reduces human CCTV monitoring: only flagged, AI-vetted events reach a person.
+
+```
+video ─► YOLO person detect ─► ByteTrack IDs ─► rules ─► snapshot ─► Groq vision triage ─► Telegram alert
+                                                  │  restricted zone / loitering /          │  low  = logged, NOT alerted
+                                                  │  after-hours / possible fall /          │  med/high = alerted with AI summary
+                                                  └  unknown face (optional)               └─► SQLite ─► Streamlit review dashboard
+```
+
+All free tier: Colab T4 (inference/training), Groq free API (AI triage), Telegram bot (alerts), SQLite, Streamlit.
+
+## Run on a Colab T4 from VS Code (main path)
+1. VS Code → install **Google Colab** extension → open `notebooks/intruder_detector_colab.ipynb`.
+2. **Select Kernel → Colab → New Colab Server → GPU → T4**.
+3. Run all cells. Paste your `GROQ_API_KEY` when asked (https://console.groq.com/keys). Telegram is optional.
+4. Section 4b lists the models your Groq key can use. Pick a **vision** model (`GROQ_VISION_MODEL`).
+   Groq rotates its lineup, so check https://console.groq.com/docs/vision if the default 404s.
+
+The notebook is self-contained (it writes the package onto the runtime), so nothing to upload except your video.
+After editing anything under `intruder/`, regenerate it: `python tools/build_notebook.py`.
+
+## Run locally (CPU or your own GPU)
+```bash
+pip install -r requirements.txt
+set GROQ_API_KEY=...            # optional; without it alerts are rule-only
+python run.py --source clip.mp4 --model yolov8n.pt            # CPU: use the nano model
+python run.py --source 0 --show                               # webcam, live window
+python run.py --source clip.mp4 --sim-start "2026-12-13 23:30"  # demo the after-hours rule on a daytime clip
+streamlit run dashboard.py -- --out out                        # review events, mark real / false alarm
+python tests/test_rules.py && python tests/test_live.py       # rule + CCTV-layer tests, no model/camera needed
+```
+
+## Connect it to real CCTV (RTSP / IP cameras / NVR)
+**Where to run it:** on a machine *inside the same network as the cameras* (a PC, mini-PC or Jetson; a GPU is nice,
+`yolov8n.pt` on CPU manages ~5 fps per camera). **Google Colab cannot reach a camera on your LAN**, so Colab stays
+the place to demo on clips and test the AI; the live system runs locally.
+
+```bash
+pip install -r requirements.txt
+# 1. does the camera answer? (prints resolution + real fps, saves test_frame.jpg)
+python tools/test_camera.py "rtsp://admin:PASSWORD@192.168.1.10:554/stream2"
+# 2. draw restricted / watch zones on that frame with the mouse, paste the YAML it prints
+python tools/draw_zones.py --image test_frame.jpg
+# 3. quick try, one or several cameras
+python run.py --source "rtsp://admin:PASSWORD@192.168.1.10:554/stream2" --name gate --show
+# 4. the real setup: every camera in config.yaml
+python run.py --cameras
+streamlit run dashboard.py -- --out out        # live review + camera health (green/red)
+```
+`config.yaml` has a ready-to-uncomment `cameras:` block: name, URL (`${ENV_VAR}` keeps passwords out of the file),
+and optional per-camera zones. Typical RTSP paths: Hikvision `/Streaming/Channels/102` (sub stream), Dahua
+`/cam/realmonitor?channel=1&subtype=1`, Reolink `/h264Preview_01_sub`, Tapo `/stream2`. An NVR works the same
+(one URL per channel). Use the camera's **sub stream**: low-res is all the detector needs and keeps the network light.
+
+What makes it safe to leave running:
+| Concern | What it does |
+|---|---|
+| Stream drops (Wi-Fi, reboot, half-dead TCP) | background grabber reconnects with backoff (1 s → 30 s); tracker state is reset after a gap |
+| Falling behind real-time | the grabber keeps only the **newest** frame; analysis runs at `target_fps` (default 5) |
+| One camera crashes | it is restarted on its own, the others keep going |
+| Camera dies or is covered/unplugged | Telegram notice after `offline_alert_seconds`, and another when it returns |
+| Alert spam / free-tier limits | one alert per zone entry, cooldowns, Telegram send throttle, Groq capped per hour (`groq_max_per_hour`; beyond it alerts are rule-only) |
+| Disk filling up | no 24/7 video recording by default; snapshots + events older than `retention_days` are deleted (events you confirm as *real* are kept) |
+| Credentials in logs | URLs are masked (`rtsp://***@host/...`) everywhere they are printed or stored |
+
+**Run it at boot (Windows):** Task Scheduler → *Create Task* → trigger "At log on" → action
+`python C:\path\to\intruder-detector\run.py --cameras` (set "Start in" to the project folder; set `GROQ_API_KEY`,
+`TELEGRAM_*` and `CAMx_PASS` as user environment variables).
+
+## Demo for judges: the live console
+```bash
+python demo.py                                   # opens http://127.0.0.1:8000
+python demo.py --source 0                        # laptop webcam
+python demo.py --source http://192.168.1.20:8080/video        # phone camera (see below)
+python demo.py --source "rtsp://admin:PASS@192.168.1.10:554/stream2"   # real CCTV / NVR
+python demo.py --source thief_window_31379.mp4   # a clip from demo_clips/ (loops forever)
+python demo.py --lan                             # judges open http://<your-pc-ip>:8000 on their phones (view only)
+```
+One page with: live annotated video per camera, **draw restricted/watch zones with the mouse**, a **Night mode** button
+(shows the after-hours rule in daylight), the event feed with each snapshot and the **AI verdict**, a counter of how many
+events the AI **filtered out** (the false-alarm reduction), camera health, and Real / False-alarm review buttons.
+Only the PC running it can change things; everyone else on `--lan` is view-only. Secrets come from `.env`.
+
+### Phone app (APK): turn any Android phone into a camera
+`web/IntruderGuard.apk` (source in `android/`, plain Java, no dependencies). Run `python demo.py --lan`; it prints the laptop
+address and a pairing key. On the phone open `http://<laptop-ip>:8000/app`, install (allow "unknown sources"), type the
+address + key, tap **Use this phone as a camera**: the phone appears in the console by itself (frames go over Wi-Fi,
+~9 fps, with the key as a password). **Watch the console** opens the live page full screen. Rebuild: `cd android` then
+Gradle `assembleDebug` (needs the Android SDK), copy `app/build/outputs/apk/debug/app-debug.apk` to `web/IntruderGuard.apk`.
+Not tested on a physical phone yet. For rehearsals use `python demo.py --no-groq` to save the free AI quota.
+
+**Cameras you can use**
+| Source | How |
+|---|---|
+| Laptop webcam | `--source 0` |
+| Android phone | install an IP-camera app (e.g. *IP Webcam*), press Start server, it shows `http://<phone-ip>:8080`. Use `http://<phone-ip>:8080/video` |
+| Any phone as a USB-style webcam | apps such as *DroidCam*, *Iriun Webcam* or *Camo* make the phone appear as webcam `1` on the PC: `--source 1` |
+| Real CCTV / NVR | `rtsp://user:pass@ip:554/<path>` (sub stream), test with `tools/test_camera.py` first |
+| Demo clips | `demo_clips/` (11 free Mixkit clips: thieves, a masked intruder, a camera-tamper scene, and 2 normal-activity controls; see `demo_clips/SOURCES.md`) |
+
+Phone and PC must be on the same network. **Venue Wi-Fi often isolates devices from each other: use your phone's hotspot
+(connect the laptop to it) or a small travel router.** Have the clips ready as a fallback if the network misbehaves.
+
+**3-minute script:** (1) show the live feed, draw a restricted zone with the mouse; (2) walk into it: an event appears,
+the AI describes what it sees, rates it, and a Telegram alert hits a judge's phone; (3) draw a **watch** zone and stand in it like a normal visitor: after 8 s a loitering event appears, the AI sees nothing
+suspicious, filters it and the "filtered out" counter goes up (restricted-zone and after-hours events are never filtered); (4) press **Night mode** and step in front of the
+camera: after-hours alert; (5) pull the camera's network or cover it: camera shows offline, Telegram warns; (6) open the page
+on a judge's phone via `--lan`.
+
+## What "suspicious" means here
+| Event | Trigger |
+|---|---|
+| `restricted_zone` | a person's **feet** are inside a restricted polygon for ≥ 0.5 s (once per entry) |
+| `loitering` | stays in a watch polygon > `loiter_seconds` |
+| `after_hours` | any person during the off-hours window (once per track) |
+| `possible_fall` | box wider than tall for > 1.5 s |
+| `unknown_person` | face not in `authorized_faces/<name>/` (optional, `faces_enabled`) |
+
+Then **Groq triage** looks at the snapshot and rates the event `low / medium / high`.
+* **`restricted_zone` and `after_hours` always alert, immediately** (`always_alert_types` in `config.yaml`). The rule is the
+  policy ("nobody should be here"), and a calm trespasser looks harmless to an AI, so it is never allowed to veto these.
+  The alert does not wait for the AI; the AI's rating and one-sentence description follow as a second message.
+* **Everything else** (loitering, possible fall, ...) is decided by the AI: `low` is logged but not alerted, which is where
+  the false-alarm reduction comes from.
+Reviewing events in the dashboard (✅ real / ❌ false alarm) gives you a precision number for the report.
+
+## Layout
+```
+intruder/   config, sources (RTSP reader), detector (YOLO+ByteTrack), rules, faces, groq_ai, alerts, storage,
+            pipeline (Triage + CameraRunner), monitor (multi-camera service), webapp (demo console server)
+run.py      CLI            demo.py + web/  judge demo console       dashboard.py  Streamlit review UI + camera health      config.yaml  zones, cameras, thresholds
+notebooks/  Colab notebook (generated)      tests/  rule + CCTV-layer tests      tools/  test_camera, draw_zones, build_notebook
+```
+
+## Telegram setup (2 min)
+@BotFather → `/newbot` → token. Message your bot once, open `https://api.telegram.org/bot<TOKEN>/getUpdates`,
+copy `message.chat.id`. Set `TELEGRAM_BOT_TOKEN` and `TELEGRAM_CHAT_ID`.
+
+## Known limits (say these in the report)
+It analyses frames, it does not record: keep your NVR/DVR for evidence footage (alerts carry a snapshot). Fall detection is a bbox heuristic (use pose for better); low light and heavy occlusion hurt detection; the face
+gate needs frontal faces ≥ ~40 px; Groq free tier is rate-limited, so calls are throttled and capped per run
+(`groq_max_per_run`). Store face photos only with consent.
+
+## Run in the cloud (no laptop needed)
+
+**Free route: Colab T4 + public link.** Open `notebooks/cloud_console_colab.ipynb` (rebuild with
+`python tools/build_cloud_notebook.py`), pick a T4 runtime, run all cells; the last one prints a public https link
+(Cloudflare quick tunnel) and the host key, and keeps running while the demo is up.
+
+**Permanent route: Hugging Face Space (Docker, CPU).** Hugging Face now requires a PRO plan for Docker Spaces. The server runs YOLO + the AI filter + Telegram alerts; cameras reach it as
+looping demo clips or as a **device camera pushed from any phone/laptop browser** ("Use this device's camera" button,
+needs HTTPS, which Spaces provide) or the Android app. A cloud server cannot open a webcam or a LAN CCTV by itself:
+for a real site, run `run.py --cameras` on a small box on that network instead.
+
+    python tools/deploy_hf.py --dry-run     # list what would be uploaded (never .env / notebooks / android sources)
+    python tools/deploy_hf.py               # uses your `huggingface-cli login`; sets Space secrets from .env
+
+Visitors can add a clip, stream their own camera, draw zones; only the host (ADMIN_KEY, "Host login" button) can send
+test alerts and add arbitrary sources. Camera count is capped (3) because the free tier has 2 CPU cores.
