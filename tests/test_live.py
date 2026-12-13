@@ -468,8 +468,17 @@ def test_accounts_login_roles_and_gating():
     assert st["user"]["email"] == "owner@corp.io" and st["admin"] and st["login_required"]
     assert call("/api/pair", token=tok)[1]["key"] == app.pair_key
     code, r2 = call("/api/auth/register", {"email": "v@corp.io", "name": "Viewer", "password": "viewer pass"})
+    assert code == 200 and r2.get("pending") and "token" not in r2               # waits for the owner
+    assert call("/api/auth/login", {"email": "v@corp.io", "password": "viewer pass"})[0] == 400   # cannot sign in yet
+    assert call("/api/state", token=tok)[1]["pending_users"] == 1
+    pend = [u for u in call("/api/users", token=tok)[1]["users"] if u["status"] == "pending"]
+    assert len(pend) == 1 and pend[0]["email"] == "v@corp.io"
+    assert call("/api/users/approve", {"id": pend[0]["id"]}, token=tok)[0] == 200
+    assert call("/api/state", token=tok)[1]["pending_users"] == 0
+    code, r2 = call("/api/auth/login", {"email": "v@corp.io", "password": "viewer pass"})
     assert code == 200 and r2["user"]["role"] == "viewer"
     vt = r2["token"]
+    assert call("/api/users/approve", {"id": pend[0]["id"]}, token=vt)[0] == 403    # viewers cannot approve
     sv = call("/api/state", token=vt)[1]
     assert not sv["admin"] and not sv["can_edit"]
     assert call("/api/camera", {"source": "x"}, token=vt)[0] == 403 or call("/api/camera", {"source": "x"}, token=vt)[0] == 400

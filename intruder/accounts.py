@@ -28,6 +28,7 @@ CREATE TABLE IF NOT EXISTS users (
   salt BLOB NOT NULL,
   pw_hash BLOB NOT NULL,
   role TEXT NOT NULL DEFAULT 'viewer',
+  status TEXT NOT NULL DEFAULT 'active',
   created REAL NOT NULL,
   last_login REAL
 );
@@ -61,16 +62,21 @@ def _th(token: str) -> str:
 
 
 class Accounts:
-    def __init__(self, path: str, allow_signup: bool = True):
+    def __init__(self, path: str, allow_signup: bool = True, require_approval: bool = True):
         os.makedirs(os.path.dirname(os.path.abspath(path)), exist_ok=True)
         self.path = path
         self.allow_signup = allow_signup
+        self.require_approval = require_approval      # new sign-ups wait until the owner approves them
         self._lock = threading.Lock()
         self._db = sqlite3.connect(path, check_same_thread=False, timeout=15)
         self._db.row_factory = sqlite3.Row
         self._db.execute("PRAGMA foreign_keys=ON")
         self._db.execute("PRAGMA journal_mode=WAL")
         self._db.executescript(SCHEMA)
+        cols = [r[1] for r in self._db.execute("PRAGMA table_info(users)")]
+        if "status" not in cols:                       # database created before approvals existed
+            self._db.execute("ALTER TABLE users ADD COLUMN status TEXT NOT NULL DEFAULT 'active'")
+            self._db.commit()
         self._fails: dict = {}                         # email/ip -> (count, first_ts) for login throttling
 
     # ---------- helpers ----------
@@ -91,7 +97,11 @@ class Accounts:
         return {"id": u["id"], "email": u["email"], "name": u["name"], "role": u["role"]}
 
     # ---------- sign up / in ----------
+    def pending_count(self) -> int:
+        return self._q("SELECT COUNT(*) FROM users WHERE status='pending'").fetchone()[0]
+
     def register(self, email: str, name: str, password: str, device: str = "") -> tuple[str, dict]:
+        """Returns (token, user). The token is "" when the account must first be approved by the owner."""
         email = (email or "").strip().lower()
         name = re.sub(r"\s+", " ", (name or "").strip())[:60]
         if not EMAIL_RE.match(email):
@@ -105,11 +115,14 @@ class Accounts:
             raise AuthError("Sign-up is closed. Ask the owner to create your account")
         salt = secrets.token_bytes(16)
         try:
-            self._q("INSERT INTO users(email, name, salt, pw_hash, role, created) VALUES (?,?,?,?,?,?)",
-                    (email, name, salt, _hash(password, salt), "owner" if first else "viewer", time.time()))
+            status = "pending" if (self.require_approval and not first) else "active"
+            self._q("INSERT INTO users(email, name, salt, pw_hash, role, status, created) VALUES (?,?,?,?,?,?,?)",
+                    (email, name, salt, _hash(password, salt), "owner" if first else "viewer", status, time.time()))
         except sqlite3.IntegrityError:
             raise AuthError("An account with this email already exists") from None
-        self.audit(email, "register", "owner" if first else "viewer")
+        self.audit(email, "register", "owner" if first else f"viewer ({status})")
+        if status == "pending":
+            return "", {"email": email, "name": name, "role": "viewer", "status": "pending"}
         return self.login(email, password, device)
 
     def login(self, email: str, password: str, device: str = "", ip: str = "") -> tuple[str, dict]:
@@ -128,6 +141,8 @@ class Accounts:
                 self._fails[k] = (n + 1, t0 if n else time.time())
             self.audit(email, "login_failed", ip)
             raise AuthError("Wrong email or password")
+        if row["status"] == "pending":
+            raise AuthError("Your account is waiting for the owner's approval. You'll be able to sign in once it is approved")
         for k in (email, ip):
             self._fails.pop(k, None)
         token = secrets.token_urlsafe(32)
@@ -159,7 +174,7 @@ class Accounts:
 
     # ---------- people (owner) ----------
     def users(self) -> list:
-        rows = self._q("SELECT u.id, u.email, u.name, u.role, u.created, u.last_login, "
+        rows = self._q("SELECT u.id, u.email, u.name, u.role, u.status, u.created, u.last_login, "
                        "(SELECT COUNT(*) FROM sessions s WHERE s.user_id=u.id) AS sessions FROM users u ORDER BY u.id").fetchall()
         return [dict(r) for r in rows]
 
@@ -173,6 +188,13 @@ class Accounts:
             raise AuthError("The owner's role cannot be changed")
         self._q("UPDATE users SET role=? WHERE id=?", (role, user_id))
         self.audit(actor, "role", f"{row['email']} -> {role}")
+
+    def approve(self, actor: str, user_id: int):
+        row = self._q("SELECT * FROM users WHERE id=?", (user_id,)).fetchone()
+        if row is None:
+            raise AuthError("No such user")
+        self._q("UPDATE users SET status='active' WHERE id=?", (user_id,))
+        self.audit(actor, "approve", row["email"])
 
     def remove(self, actor: str, user_id: int):
         row = self._q("SELECT * FROM users WHERE id=?", (user_id,)).fetchone()

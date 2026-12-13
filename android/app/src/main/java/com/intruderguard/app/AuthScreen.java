@@ -153,6 +153,7 @@ class AuthScreen extends Screen {
 
     private void layoutForm() {
         err.setText("");
+        err.setTextColor(UI.RED);
         name.setVisibility(register ? View.VISIBLE : View.GONE);
         title.setText(firstRun ? "Create the owner account" : register ? "Create your account" : "Sign in");
         go.setText(register ? "Create account" : "Sign in");
@@ -183,6 +184,13 @@ class AuthScreen extends Screen {
             go.setText(register ? "Create account" : "Sign in");
             if (e != null || j == null) {
                 err.setText(e == null ? "Something went wrong" : e);
+                return;
+            }
+            if (j.optBoolean("pending")) {                                  // waits for the owner's approval
+                register = false;
+                layoutForm();
+                err.setTextColor(UI.GREEN);
+                err.setText(j.optString("message", "Request sent. The owner has to approve your account before you can sign in."));
                 return;
             }
             JSONObject u = j.optJSONObject("user");

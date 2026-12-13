@@ -27,6 +27,9 @@ class HomeScreen extends Screen {
 
     HomeScreen(MainActivity a) { super(a); }
 
+    private LinearLayout approvalCard;
+    private TextView approvalTv;
+
     private LinearLayout tile(Context c, int idx, String label, int color) {
         LinearLayout t = UI.card(c);
         tileNum[idx] = UI.tv(c, "-", 26, color, true);
@@ -40,6 +43,15 @@ class HomeScreen extends Screen {
         Context c = a;
         LinearLayout col = UI.vbox(c);
         col.setPadding(UI.dp(16), UI.dp(4), UI.dp(16), UI.dp(20));
+
+        approvalCard = UI.card(c);                                   // owner only: people waiting to join
+        approvalCard.setBackground(UI.shape(UI.alpha(UI.AMBER, 30), 16, UI.alpha(UI.AMBER, 120)));
+        approvalTv = UI.tv(c, "", 14, UI.TXT, true);
+        approvalCard.addView(approvalTv);
+        approvalCard.addView(UI.tv(c, "Tap to review and approve", 12, UI.MUTED, false));
+        approvalCard.setOnClickListener(v -> a.select(4));
+        approvalCard.setVisibility(View.GONE);
+        col.addView(approvalCard, UI.lp(UI.MATCH, UI.WRAP, 0, 0, 0, 12));
 
         heroCard = UI.card(c);
         LinearLayout hero = UI.hbox(c);
@@ -103,6 +115,9 @@ class HomeScreen extends Screen {
     void onState(JSONObject s) {
         if (heroTitle == null) return;
         Context c = a;
+        int pend = s.optInt("pending_users", 0);
+        approvalCard.setVisibility(pend > 0 ? View.VISIBLE : View.GONE);
+        approvalTv.setText(pend == 1 ? "1 person is waiting for your approval" : pend + " people are waiting for your approval");
         JSONArray cams = s.optJSONArray("cameras"), evs = s.optJSONArray("events");
         JSONObject t = s.optJSONObject("totals"), sys = s.optJSONObject("system");
         int n = cams == null ? 0 : cams.length(), on = 0;

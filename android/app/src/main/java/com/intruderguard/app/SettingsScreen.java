@@ -103,6 +103,7 @@ class SettingsScreen extends Screen {
 
     @Override
     void onShow() {
+        if (teamBox != null) loadTeam();
         if (serverTv != null) serverTv.setText("Service address: " + Store.server().replaceAll("^https?://", ""));
         paint();
     }
@@ -173,7 +174,9 @@ class SettingsScreen extends Screen {
                 t.addView(UI.tv(a, u.optString("email"), 12, UI.MUTED, false));
                 row.addView(t, UI.weight(1, 0, 0, 0, 0));
                 String role = u.optString("role");
-                row.addView(UI.chip(a, role.toUpperCase(), "owner".equals(role) ? UI.ACCENT : "admin".equals(role) ? UI.GREEN : UI.MUTED));
+                boolean pending = "pending".equals(u.optString("status"));
+                row.addView(pending ? UI.chip(a, "WAITING", UI.AMBER)
+                        : UI.chip(a, role.toUpperCase(), "owner".equals(role) ? UI.ACCENT : "admin".equals(role) ? UI.GREEN : UI.MUTED));
                 if (!"owner".equals(role)) row.setOnClickListener(v -> manageUser(u));
                 teamBox.addView(row);
             }
@@ -182,10 +185,13 @@ class SettingsScreen extends Screen {
     }
 
     private void manageUser(JSONObject u) {
-        String[] items = {"Make admin (can edit cameras and zones)", "Make viewer (watch only)", "Remove from team"};
-        new AlertDialog.Builder(a).setTitle(u.optString("name")).setItems(items, (d, which) -> Net.async(() -> {
+        boolean pending = "pending".equals(u.optString("status"));
+        String[] items = pending ? new String[]{"Approve (as viewer)", "Reject request"}
+                : new String[]{"Make admin (can edit cameras and zones)", "Make viewer (watch only)", "Remove from team"};
+        new AlertDialog.Builder(a).setTitle(u.optString("name") + (pending ? " wants to join" : "")).setItems(items, (d, which) -> Net.async(() -> {
             JSONObject b = new JSONObject();
             b.put("id", u.optInt("id"));
+            if (pending) return Net.post(which == 0 ? "/api/users/approve" : "/api/users/remove", b);
             if (which == 2) return Net.post("/api/users/remove", b);
             b.put("role", which == 0 ? "admin" : "viewer");
             return Net.post("/api/users/role", b);

@@ -308,6 +308,8 @@ def make_handler(app: DemoApp):
                     u = self._user()
                     st["user"] = app.accounts.public(u) if u is not None else None
                     st["login_required"] = app.require_login
+                    if u is not None and u["role"] == "owner":
+                        st["pending_users"] = app.accounts.pending_count()
                     return self._json(st)
                 if path.startswith("/snap/"):
                     fn = os.path.basename(path[len("/snap/"):])
@@ -377,6 +379,9 @@ def make_handler(app: DemoApp):
                 dev = str(body.get("device", ""))
                 if path == "/api/auth/register":
                     token, user = app.accounts.register(body.get("email"), body.get("name"), body.get("password"), dev)
+                    if not token:
+                        return self._json({"pending": True, "user": user,
+                                           "message": "Request sent. The owner has to approve your account before you can sign in."})
                     return self._json({"token": token, "user": user})
                 if path == "/api/auth/login":
                     token, user = app.accounts.login(body.get("email"), body.get("password"), dev, ip)
@@ -394,6 +399,9 @@ def make_handler(app: DemoApp):
                     return self._json({"error": "owner only"}, 403)
                 if path == "/api/users/role":
                     app.accounts.set_role(u["email"], int(body["id"]), body.get("role", ""))
+                    return self._json({"ok": True})
+                if path == "/api/users/approve":
+                    app.accounts.approve(u["email"], int(body["id"]))
                     return self._json({"ok": True})
                 if path == "/api/users/remove":
                     app.accounts.remove(u["email"], int(body["id"]))

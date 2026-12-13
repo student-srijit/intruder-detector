@@ -82,6 +82,7 @@
 </header>
 
 <section class="stats" id="stats"></section>
+<section id="team" style="display:none;margin:0 20px 14px;background:var(--panel);border:1px solid var(--line);border-radius:14px;padding:14px"></section>
 
 <main>
   <div>
@@ -159,6 +160,7 @@ $("lform").addEventListener("submit", async (ev) => {
       body: JSON.stringify({email: $("lemail").value, name: $("lname").value, password: $("lpass").value, device: "web"})});
     const j = await r.json();
     if (!r.ok) throw new Error(j.error);
+    if (j.pending) { REGISTER = false; showLogin(); $("lerr").style.color = "#4cd38a"; $("lerr").textContent = j.message; return; }
     TOKEN = j.token; localStorage.setItem("token", TOKEN); location.reload();
   } catch (e) { $("lerr").textContent = e.message; }
 });
@@ -354,6 +356,26 @@ function renderEvents(s) {
   }));
 }
 
+/* ---------------- team (owner) ---------------- */
+let TEAM_AT = 0;
+async function renderTeam(s) {
+  const box = $("team");
+  if (!s.user || s.user.role !== "owner") { box.style.display = "none"; return; }
+  if (Date.now() - TEAM_AT < 4000) return; TEAM_AT = Date.now();
+  try {
+    const r = await fetch("/api/users", {headers: {"Authorization": "Bearer " + TOKEN}}); const j = await r.json();
+    const pend = j.users.filter(u => u.status === "pending");
+    box.style.display = j.users.length > 1 ? "block" : "none";
+    const act = (label, path, body) => el("button", {text: label, onclick: async () => { try { await api(path, body); TEAM_AT = 0; toast("Done"); } catch (e) { toast(e.message); } }});
+    box.replaceChildren(el("b", {text: "Team" + (pend.length ? "  |  " + pend.length + " waiting for approval" : "")}),
+      ...j.users.filter(u => u.role !== "owner").map(u => el("div", {style: "display:flex;gap:8px;align-items:center;margin-top:8px;flex-wrap:wrap"}, [
+        el("span", {text: u.name + " (" + u.email + ")", style: "flex:1;min-width:200px"}),
+        u.status === "pending" ? el("span", {class: "chip bad", text: "waiting"}) : el("span", {class: "chip", text: u.role}),
+        u.status === "pending" ? act("Approve", "/api/users/approve", {id: u.id}) : act(u.role === "admin" ? "Make viewer" : "Make admin", "/api/users/role", {id: u.id, role: u.role === "admin" ? "viewer" : "admin"}),
+        act(u.status === "pending" ? "Reject" : "Remove", "/api/users/remove", {id: u.id})])));
+  } catch (e) { /* ignore */ }
+}
+
 /* ---------------- poll ---------------- */
 async function tick() {
   try {
@@ -366,7 +388,7 @@ async function tick() {
     $("login").style.display = "none";
     const s = await resp.json();
     CAN_EDIT = s.can_edit; LAST = s;
-    renderTop(s); renderAdd(s); renderCams(s); renderEvents(s);
+    renderTop(s); renderAdd(s); renderCams(s); renderEvents(s); renderTeam(s);
   } catch (e) { /* server restarting: keep trying */ }
   setTimeout(tick, 1000);
 }
