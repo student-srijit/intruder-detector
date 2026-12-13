@@ -83,20 +83,45 @@ One page with: live annotated video per camera, **draw restricted/watch zones wi
 events the AI **filtered out** (the false-alarm reduction), camera health, and Real / False-alarm review buttons.
 Only the PC running it can change things; everyone else on `--lan` is view-only. Secrets come from `.env`.
 
-### Android app "Intruder Guard" 2.0 (APK): monitor + phone-as-camera
-`web/IntruderGuard.apk` (source in `android/`, plain Java, no dependencies). **No codes to type:** the app finds the
-server on your Wi-Fi by itself (or takes the `https://...trycloudflare.com` link you copied / tapped from the console page
-via "Open in the app"), fetches the pairing key automatically, remembers the server and reconnects on its own.
+### Live service with accounts (the real deployment mode)
+```bash
+python demo.py --public --login --no-browser     # accounts + sign-in, no sample clips, no dummy cameras
+```
+* **Sign-in:** the web console and the app both open on a sign-in screen. The **first account created becomes the owner**.
+* **Owner approval:** later sign-ups are *pending* until the owner approves them (Team panel in the console, Settings → Team
+  in the app). The owner gets a push notification ("<name> wants to join"), also when the app is closed.
+* **Roles:** `owner` (everything + manage people), `admin` (zones, cameras, review, pairing), `viewer` (watch only).
+* **Database:** SQLite `data/accounts.db` (git-ignored, survives restarts): users, sessions, audit log. Passwords are
+  PBKDF2-HMAC-SHA256 (200k rounds, per-user salt); only a hash of the session token is stored; 6 wrong passwords lock that
+  email/IP for 5 minutes. Flags: `--closed-signup` (nobody new can register), `--open-signup` (no approval step),
+  `--demo-clips` (show the sample clips), `--data-dir`.
+* **The app finds the backend by itself:** saved server → built-in default → `backend.json` in this repo → LAN scan.
+  After each public-link change run `python tools/publish_backend.py <https-link> --push` so installed apps follow it.
+  (Tapping the logo 5 times opens a hidden manual-connect screen for IT admins.)
+* **Public link:** `cloudflared tunnel --url http://127.0.0.1:7860` (free quick tunnel; the link changes on every restart and
+  the service is only up while the host machine is on).
+* **Telegram:** put `TELEGRAM_BOT_TOKEN` in `.env`, send `/start` to your bot, then `python tools/get_telegram_chat_id.py --test`
+  saves the chat id and sends a test message. Restart the server afterwards.
+
+### Android app "Intruder Guard" 3.0 (APK): monitor + phone-as-camera
+`web/IntruderGuard.apk` (source in `android/`, plain Java, no dependencies). **No server address or codes to type:** the
+app finds the service by itself, you just sign in (or create the owner account on first run). A 401 from the server signs
+you out cleanly; the app remembers the server and reconnects on its own. Manual connect (`intruderguard://connect?url=`)
+still works for private LAN setups.
 - **Home**: all-clear / camera-offline status, stats (events, alerts, filtered by AI), live thumbnails, recent alerts.
 - **Alerts**: filterable list with snapshots and the AI verdict; tap for details and **Real / False alarm** feedback.
 - **Cameras**: live annotated video of every camera (zones + boxes), full-screen view, night mode, full web console.
 - **This phone**: stream this phone's camera (back/front, quality presets) as a camera of its own; keeps running with the
-  screen off (foreground service); the app shows you what the AI sees of it.
-- **Notifications**: push alert with the snapshot when the AI confirms a threat, also when the app is closed.
+  screen off (foreground service). Shows an instant on-device live preview plus what the AI sees; warns if the image is
+  almost black (covered / dark).
+- **Settings**: account (change password, sign out), service status, Team (owner: approve/reject, roles, remove), advanced.
+- **Notifications**: push alert with the snapshot when the AI confirms a threat, and join requests for the owner, also when
+  the app is closed (the background service polls; no Firebase needed).
 Install: open `http://<laptop-ip>:8000/app` on the phone (start the server with `python demo.py --lan`; allow "unknown
 sources"), or use "Get the Android app" on the console page. Rebuild: `cd android`, Gradle `assembleDebug`, copy
-`app/build/outputs/apk/debug/app-debug.apk` to `web/IntruderGuard.apk`. Tested on an Android 16 emulator (connect, live
-video, alerts, notifications, phone-camera streaming); not yet on a physical phone. `--strict-pair` turns the automatic
+`app/build/outputs/apk/debug/app-debug.apk` to `web/IntruderGuard.apk`. Tested on an Android 16 emulator (backend discovery,
+sign-up/sign-in, live video, phone-camera streaming, join-request notification) and used on a real phone for the camera
+stream. `--strict-pair` turns the automatic
 key hand-out off. For rehearsals use `python demo.py --no-groq` to save the free AI quota.
 
 **Cameras you can use**
@@ -137,14 +162,15 @@ Reviewing events in the dashboard (✅ real / ❌ false alarm) gives you a preci
 ## Layout
 ```
 intruder/   config, sources (RTSP reader), detector (YOLO+ByteTrack), rules, faces, groq_ai, alerts, storage,
-            pipeline (Triage + CameraRunner), monitor (multi-camera service), webapp (demo console server)
+            pipeline (Triage + CameraRunner), monitor (multi-camera service), accounts (users, roles, sessions, audit),
+            webapp (console + API server)
 run.py      CLI            demo.py + web/  judge demo console       dashboard.py  Streamlit review UI + camera health      config.yaml  zones, cameras, thresholds
 notebooks/  Colab notebook (generated)      tests/  rule + CCTV-layer tests      tools/  test_camera, draw_zones, build_notebook
 ```
 
 ## Telegram setup (2 min)
-@BotFather → `/newbot` → token. Message your bot once, open `https://api.telegram.org/bot<TOKEN>/getUpdates`,
-copy `message.chat.id`. Set `TELEGRAM_BOT_TOKEN` and `TELEGRAM_CHAT_ID`.
+@BotFather → `/newbot` → token into `.env` as `TELEGRAM_BOT_TOKEN`. Send `/start` to your bot, then run
+`python tools/get_telegram_chat_id.py --test` (writes `TELEGRAM_CHAT_ID` to `.env` and sends a test message).
 
 ## Known limits (say these in the report)
 It analyses frames, it does not record: keep your NVR/DVR for evidence footage (alerts carry a snapshot). Fall detection is a bbox heuristic (use pose for better); low light and heavy occlusion hurt detection; the face
