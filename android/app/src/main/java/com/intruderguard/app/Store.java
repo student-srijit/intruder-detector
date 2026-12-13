@@ -21,6 +21,20 @@ final class Store {
         if (!url.equals(server())) p.edit().putString("server", url).remove("key").apply();   // new server: fetch its key again
     }
 
+    // ---- account
+    static String token() { return p.getString("token", ""); }
+    static String userName() { return p.getString("uname", ""); }
+    static String userEmail() { return p.getString("uemail", ""); }
+    static String userRole() { return p.getString("urole", ""); }
+    static boolean openServer() { return p.getBoolean("open", false); }      // a server that needs no account (local demo)
+    static void setSession(String token, String name, String email, String role) {
+        p.edit().putString("token", token).putString("uname", name).putString("uemail", email).putString("urole", role).apply();
+    }
+    static void setOpen(boolean v) { p.edit().putBoolean("open", v).apply(); }
+    static void signOut() { p.edit().remove("token").remove("uname").remove("uemail").remove("urole").remove("key").apply(); }
+    /** Ready to show the app: a server and either a session or an open server. */
+    static boolean ready() { return !server().isEmpty() && (!token().isEmpty() || openServer()); }
+
     static String key() { return p.getString("key", ""); }
     static void setKey(String k) { p.edit().putString("key", k).apply(); }
 

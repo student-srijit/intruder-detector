@@ -20,7 +20,7 @@ public class ConsoleActivity extends Activity {
         s.setDomStorageEnabled(true);
         web.setBackgroundColor(UI.BG);
         web.setWebViewClient(new WebViewClient());
-        web.loadUrl(Store.server() + "/");
+        web.loadUrl(Store.server() + "/" + (Store.token().isEmpty() ? "" : "?t=" + Net.enc(Store.token())));
         setContentView(web);
     }
 

@@ -1,5 +1,7 @@
 <resources>
     <string name="app_name">Intruder Guard</string>
-    <!-- Optional: bake in a permanent server address (e.g. https://guard.example.com). Empty = find it on Wi-Fi / paste a link once. -->
+    <!-- Optional: a permanent server address (e.g. https://guard.example.com). Empty = use the directory below. -->
     <string name="default_server"></string>
+    <!-- A public JSON file {"url": "https://..."} that always points at the live service, so the app finds it by itself. -->
+    <string name="directory_url">https://raw.githubusercontent.com/student-srijit/intruder-detector/main/backend.json</string>
 </resources>

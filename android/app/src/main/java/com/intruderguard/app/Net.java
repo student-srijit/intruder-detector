@@ -47,6 +47,12 @@ final class Net {
         });
     }
 
+    /** A server URL for image/video views, carrying the session token (they cannot send headers). */
+    static String url(String path) {
+        String t = Store.token();
+        return Store.server() + path + (t.isEmpty() ? "" : (path.contains("?") ? "&" : "?") + "t=" + enc(t));
+    }
+
     static String enc(String s) {
         try {
             return URLEncoder.encode(s, "UTF-8");
@@ -61,7 +67,8 @@ final class Net {
             c.setRequestMethod(method);
             c.setConnectTimeout(timeoutMs);
             c.setReadTimeout(timeoutMs);
-            c.setRequestProperty("User-Agent", "IntruderGuard-Android/2");
+            c.setRequestProperty("User-Agent", "IntruderGuard-Android/3");
+            if (!Store.token().isEmpty() && url.startsWith(Store.server())) c.setRequestProperty("Authorization", "Bearer " + Store.token());
             if (headers != null) for (int i = 0; i + 1 < headers.length; i += 2) c.setRequestProperty(headers[i], headers[i + 1]);
             if (body != null) {
                 c.setDoOutput(true);
@@ -106,7 +113,20 @@ final class Net {
         } catch (Exception e) {
             j = new JSONObject();
         }
-        if (r.code != 200) throw new IOException(j.optString("error", "HTTP " + r.code));
+        if (r.code != 200) throw new IOException(r.code == 401 ? "HTTP 401" : j.optString("error", "HTTP " + r.code));
+        return j;
+    }
+
+    /** POST JSON to any server, without a session (sign in / sign up). Returns the reply or throws the server's message. */
+    static JSONObject postTo(String base, String path, JSONObject body) throws Exception {
+        Resp r = request("POST", base + path, body.toString().getBytes("UTF-8"), "application/json", null, 12000);
+        JSONObject j;
+        try {
+            j = new JSONObject(r.body);
+        } catch (Exception e) {
+            j = new JSONObject();
+        }
+        if (r.code != 200) throw new IOException(j.optString("error", "Server error (" + r.code + ")"));
         return j;
     }
 
@@ -170,7 +190,7 @@ final class Net {
 
     /** Load a server image (snapshot) into a view in the background. */
     static void loadInto(ImageView v, String path) {
-        final String url = Store.server() + path;
+        final String url = url(path);
         v.setTag(url);
         Bitmap hit = CACHE.get(url);
         if (hit != null) {

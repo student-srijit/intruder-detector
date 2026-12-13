@@ -65,7 +65,7 @@ class MjpegView extends ImageView {
         while (run && my != null && my.equals(path)) {
             HttpURLConnection c = null;
             try {
-                c = (HttpURLConnection) new URL(Store.server() + my).openConnection();
+                c = (HttpURLConnection) new URL(Net.url(my)).openConnection();
                 c.setConnectTimeout(6000);
                 c.setReadTimeout(10000);
                 DataInputStream in = new DataInputStream(new BufferedInputStream(c.getInputStream(), 1 << 16));

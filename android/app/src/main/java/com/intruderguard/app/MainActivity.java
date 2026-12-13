@@ -31,6 +31,7 @@ public class MainActivity extends Activity implements Hub.Listener {
     private FrameLayout content;
     private TextView connChip;
     private ConnectScreen connect;
+    private AuthScreen auth;
     private int cur = -1;
     private boolean inMain;
 
@@ -39,11 +40,9 @@ public class MainActivity extends Activity implements Hub.Listener {
         super.onCreate(b);
         getWindow().setStatusBarColor(UI.BG);
         getWindow().setNavigationBarColor(UI.PANEL);
-        String def = getString(R.string.default_server);
-        if (Store.server().isEmpty() && !def.isEmpty()) Store.setServer(Store.normalize(def));
         if (!openLink(getIntent())) {
-            if (Store.server().isEmpty()) showConnect();
-            else showMain(getIntent().getIntExtra("tab", 0));
+            if (Store.ready()) showMain(getIntent().getIntExtra("tab", 0));
+            else showAuth();
         }
     }
 
@@ -65,10 +64,21 @@ public class MainActivity extends Activity implements Hub.Listener {
         return true;
     }
 
-    // ------------------------------------------------------------------ connect
+    // ------------------------------------------------------------------ sign in
+    void showAuth() {
+        pauseMain();
+        inMain = false;
+        connect = null;
+        auth = new AuthScreen(this);
+        setContentView(auth.build());
+        auth.onShow();
+    }
+
+    // ------------------------------------------------------------------ manual connection (IT admins only)
     void showConnect() {
         pauseMain();
         inMain = false;
+        auth = null;
         connect = new ConnectScreen(this);
         setContentView(connect.build());
         connect.onShow();
@@ -145,6 +155,7 @@ public class MainActivity extends Activity implements Hub.Listener {
 
     private void resumeMain() {
         if (!inMain) return;
+        Hub.authLost = this::showAuth;
         Hub.retain();
         Hub.LISTENERS.add(this);
         onConnection(Hub.connected);
@@ -164,8 +175,10 @@ public class MainActivity extends Activity implements Hub.Listener {
     @Override
     protected void onResume() {
         super.onResume();
-        if (inMain && screens != null) resumeMain();
+        if (inMain && !Store.ready()) showAuth();
+        else if (inMain && screens != null) resumeMain();
         else if (connect != null) connect.onShow();
+        else if (auth != null) auth.onShow();
     }
 
     @Override
@@ -198,7 +211,7 @@ public class MainActivity extends Activity implements Hub.Listener {
     @Override
     public void onBackPressed() {
         if (inMain && cur != 0) select(0);
-        else if (!inMain && !Store.server().isEmpty()) showMain(0);
+        else if (!inMain && Store.ready()) showMain(0);
         else super.onBackPressed();
     }
 }

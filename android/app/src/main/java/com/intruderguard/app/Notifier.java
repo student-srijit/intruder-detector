@@ -44,7 +44,7 @@ final class Notifier {
             Bitmap bm = null;
             if (!snap.isEmpty() && !"null".equals(snap)) {
                 try {
-                    bm = Net.bitmap(Store.server() + snap);
+                    bm = Net.bitmap(Net.url(snap));
                 } catch (Exception ignored) {
                 }
             }

@@ -16,6 +16,7 @@ import socket
 import threading
 import webbrowser
 
+from intruder.accounts import Accounts
 from intruder.config import load_config
 from intruder.monitor import Monitor
 from intruder.webapp import DemoApp, serve
@@ -50,6 +51,10 @@ def main():
                     help="cloud mode: bind 0.0.0.0, host identified by ADMIN_KEY, visitors limited to clips + own camera")
     ap.add_argument("--strict-pair", action="store_true", help="do not hand the pairing key to the phone app automatically")
     ap.add_argument("--max-cameras", type=int, default=4)
+    ap.add_argument("--login", action="store_true",
+                    help="require an account (email + password) for everything: the console and the phone app")
+    ap.add_argument("--closed-signup", action="store_true", help="only the owner can add people (after the first account)")
+    ap.add_argument("--data-dir", default=os.environ.get("DATA_DIR", "data"), help="where accounts.db lives (survives restarts)")
     ap.add_argument("--no-groq", action="store_true")
     ap.add_argument("--no-browser", action="store_true")
     a = ap.parse_args()
@@ -66,14 +71,16 @@ def main():
     cfg = load_config(a.config, **over)
 
     mon = Monitor(cfg, allow_empty=True)
+    login = a.login or bool(os.environ.get("REQUIRE_LOGIN"))
+    accounts = Accounts(os.path.join(a.data_dir, "accounts.db"), allow_signup=not a.closed_signup) if login else None
     app = DemoApp(mon, clips_dir=a.clips, public=a.public, admin_key=os.environ.get("ADMIN_KEY", ""),
-                  max_cameras=a.max_cameras)
+                  max_cameras=a.max_cameras, accounts=accounts, require_login=login)
     key = a.key or os.environ.get("PAIR_KEY")
     if key:
         app.pair_key = key
     a.lan = True if a.lan or a.public or os.environ.get("INTRUDER_LAN") else a.lan
     app.pair_host = f"{lan_ip()}:{a.port}"
-    app.open_pair = (a.lan or a.public) and not a.strict_pair
+    app.open_pair = (a.lan or a.public) and not a.strict_pair and not login   # with accounts the key comes after sign-in
     host = "0.0.0.0" if a.lan else "127.0.0.1"
     serve(app, host, a.port)
     url = f"http://127.0.0.1:{a.port}"

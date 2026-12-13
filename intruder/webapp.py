@@ -24,6 +24,7 @@ from urllib.parse import unquote, urlparse
 
 import cv2
 
+from .accounts import Accounts, AuthError
 from .config import Camera, Zone
 from .pipeline import annotate
 from .sources import get_feed, is_live_source, mask_url
@@ -40,8 +41,11 @@ def _safe_name(s: str) -> str:
 
 class DemoApp:
     def __init__(self, monitor, clips_dir: str = "demo_clips", zones_file: str = "demo_zones.json",
-                 public: bool = False, admin_key: str = "", max_cameras: int = 4):
+                 public: bool = False, admin_key: str = "", max_cameras: int = 4,
+                 accounts: Accounts | None = None, require_login: bool = False):
         self.mon = monitor
+        self.accounts = accounts                 # user database; None = the old open / key-based behaviour
+        self.require_login = bool(accounts and require_login)
         self.public = public
         self.admin_key = admin_key
         self.max_cameras = max_cameras
@@ -215,14 +219,45 @@ def make_handler(app: DemoApp):
         def _local(self) -> bool:
             return self.client_address[0] in LOCAL_ADDRS
 
+        def _token(self) -> str:
+            h = self.headers.get("Authorization", "")
+            if h.lower().startswith("bearer "):
+                return h[7:].strip()
+            q = urlparse(self.path).query
+            for part in q.split("&"):
+                if part.startswith("t="):
+                    return unquote(part[2:])
+            return ""
+
+        def _user(self):
+            if not app.accounts:
+                return None
+            if not hasattr(self, "_u_cache"):
+                self._u_cache = app.accounts.user_for(self._token())
+            return self._u_cache
+
         def _admin(self) -> bool:
-            """The host: by ADMIN_KEY in public mode, otherwise by being on 127.0.0.1."""
-            if app.admin_key:
-                return secrets.compare_digest(self.headers.get("X-Admin-Key", ""), app.admin_key)
+            """The host: a signed-in owner/admin, else ADMIN_KEY in public mode, else being on 127.0.0.1."""
+            u = self._user()
+            if u is not None and u["role"] in ("owner", "admin"):
+                return True
+            if app.admin_key and secrets.compare_digest(self.headers.get("X-Admin-Key", ""), app.admin_key):
+                return True
+            if app.require_login:
+                return False
             return False if app.public else self._local()
 
         def _can_edit(self) -> bool:
+            if app.require_login:
+                return self._admin()
             return app.public or self._admin()
+
+        def _need_login(self) -> bool:
+            """True (and a 401 is sent) when accounts are required and nobody is signed in."""
+            if app.require_login and self._user() is None and not self._admin():
+                self._json({"error": "sign in required", "login": True}, 401)
+                return True
+            return False
 
         def _send(self, code, body: bytes, ctype="application/json", extra=None):
             self.send_response(code)
@@ -245,14 +280,35 @@ def make_handler(app: DemoApp):
                     with open(os.path.join(WEB_DIR, "index.html"), "rb") as f:
                         return self._send(200, f.read(), "text/html; charset=utf-8")
                 if path == "/api/info":            # lets the phone app recognise a server (LAN scan / typed link)
-                    return self._json({"app": "intruder-guard", "version": 2, "public": app.public,
-                                       "cameras": len(app.mon.runners)})
+                    return self._json({"app": "intruder-guard", "version": 3, "public": app.public,
+                                       "cameras": len(app.mon.runners), "login": app.require_login,
+                                       "accounts": bool(app.accounts), "signup": bool(app.accounts and (
+                                           app.accounts.allow_signup or app.accounts.count() == 0)),
+                                       "first_run": bool(app.accounts and app.accounts.count() == 0)})
+                if path == "/api/auth/me":
+                    u = self._user()
+                    if u is None:
+                        return self._json({"error": "not signed in"}, 401)
+                    return self._json({"user": app.accounts.public(u)})
+                if path == "/api/users":
+                    u = self._user()
+                    if u is None or u["role"] != "owner":
+                        return self._json({"error": "owner only"}, 403)
+                    return self._json({"users": app.accounts.users(), "audit": app.accounts.recent_audit()})
+                if path in ("/", "/index.html", "/app", "/IntruderGuard.apk"):
+                    pass
+                elif self._need_login():
+                    return
                 if path == "/api/pair":
-                    if not app.open_pair:
+                    if not (app.open_pair or (self._user() is not None and (not app.require_login or self._can_edit())) or self._admin()):
                         return self._json({"error": "pairing key is not shared on this server"}, 403)
                     return self._json({"key": app.pair_key})
                 if path == "/api/state":
-                    return self._json(app.state(self._can_edit(), self._admin()))
+                    st = app.state(self._can_edit(), self._admin())
+                    u = self._user()
+                    st["user"] = app.accounts.public(u) if u is not None else None
+                    st["login_required"] = app.require_login
+                    return self._json(st)
                 if path.startswith("/snap/"):
                     fn = os.path.basename(path[len("/snap/"):])
                     full = os.path.join(app.mon.cfg.out_dir, "snapshots", fn)
@@ -311,14 +367,56 @@ def make_handler(app: DemoApp):
             app.push_frame(_safe_name(name), frame)
             return self._json({"ok": True})
 
+        def _auth_post(self, path):
+            if not app.accounts:
+                return self._json({"error": "accounts are not enabled on this server"}, 404)
+            try:
+                n = int(self.headers.get("Content-Length") or 0)
+                body = json.loads(self.rfile.read(min(n, 20_000)) or b"{}")
+                ip = self.headers.get("CF-Connecting-IP") or self.client_address[0]
+                dev = str(body.get("device", ""))
+                if path == "/api/auth/register":
+                    token, user = app.accounts.register(body.get("email"), body.get("name"), body.get("password"), dev)
+                    return self._json({"token": token, "user": user})
+                if path == "/api/auth/login":
+                    token, user = app.accounts.login(body.get("email"), body.get("password"), dev, ip)
+                    return self._json({"token": token, "user": user})
+                u = self._user()
+                if u is None:
+                    return self._json({"error": "not signed in"}, 401)
+                if path == "/api/auth/logout":
+                    app.accounts.logout(self._token())
+                    return self._json({"ok": True})
+                if path == "/api/auth/password":
+                    app.accounts.change_password(u["id"], body.get("old"), body.get("new"))
+                    return self._json({"ok": True})
+                if u["role"] != "owner":
+                    return self._json({"error": "owner only"}, 403)
+                if path == "/api/users/role":
+                    app.accounts.set_role(u["email"], int(body["id"]), body.get("role", ""))
+                    return self._json({"ok": True})
+                if path == "/api/users/remove":
+                    app.accounts.remove(u["email"], int(body["id"]))
+                    return self._json({"ok": True})
+                return self._json({"error": "unknown endpoint"}, 404)
+            except AuthError as e:
+                return self._json({"error": str(e)}, 400)
+            except (KeyError, ValueError, TypeError) as e:
+                return self._json({"error": f"bad request: {e}"}, 400)
+
         def do_POST(self):
             if urlparse(self.path).path.startswith("/api/push/"):
                 try:
                     return self._push(unquote(urlparse(self.path).path[len("/api/push/"):]))
                 except (ValueError, KeyError) as e:
                     return self._json({"error": str(e)}, 400)
+            ppath = urlparse(self.path).path
+            if ppath.startswith("/api/auth/") or ppath.startswith("/api/users/"):
+                return self._auth_post(ppath)
+            if self._need_login():
+                return
             admin = self._admin()
-            if not (admin or app.public):
+            if not (admin or (app.public and not app.require_login)):
                 return self._json({"error": "read-only: only the machine running the demo can change things"}, 403)
             try:
                 n = int(self.headers.get("Content-Length") or 0)

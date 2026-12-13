@@ -150,12 +150,12 @@ class ConnectScreen extends Screen {
         Net.async(() -> {
             if (!Net.isServer(url, 8000)) throw new Exception("No Intruder Guard server answered there. Is it running (and shared with --lan)?");
             Store.setServer(url);
-            Net.ensureKey(true);
+            Store.signOut();
             return true;
         }, (ok, err) -> {
             spin.setVisibility(View.GONE);
             if (err != null) status.setText(err);
-            else a.showMain(0);
+            else a.showAuth();
         });
     }
 }

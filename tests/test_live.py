@@ -427,9 +427,75 @@ def test_public_cloud_mode_guest_limits_and_admin_key():
         time.sleep(1)
 
 
+def test_accounts_login_roles_and_gating():
+    import json
+    import threading
+    import urllib.error
+    import urllib.request
+    from intruder.accounts import Accounts
+    from intruder.webapp import DemoApp, serve
+
+    cfg = load_config(None, out_dir=os.path.join(TMP, "acc"), target_fps=10)
+    mon = Monitor(cfg, tracker_factory=lambda c: WalkerInRestrictedZone(), allow_empty=True)
+    accts = Accounts(os.path.join(TMP, "acc", "accounts.db"))
+    app = DemoApp(mon, clips_dir=os.path.join(TMP, "none"), zones_file=os.path.join(TMP, "z4.json"), public=True,
+                  accounts=accts, require_login=True)
+    srv = serve(app, "127.0.0.1", 0)
+    base = f"http://127.0.0.1:{srv.server_address[1]}"
+
+    def call(path, body=None, token=None):
+        h = {"Content-Type": "application/json"}
+        if token:
+            h["Authorization"] = "Bearer " + token
+        data = None if body is None else json.dumps(body).encode()
+        try:
+            with urllib.request.urlopen(urllib.request.Request(base + path, data=data, headers=h), timeout=10) as r:
+                return r.status, json.loads(r.read() or b"{}")
+        except urllib.error.HTTPError as e:
+            return e.code, json.loads(e.read() or b"{}")
+
+    info = call("/api/info")[1]
+    assert info["login"] and info["first_run"] and info["signup"]
+    assert call("/api/state")[0] == 401 and call("/api/pair")[0] == 401        # everything is behind sign-in
+    assert call("/api/camera", {"source": "x"})[0] == 401
+    assert call("/api/auth/register", {"email": "bad", "name": "A B", "password": "longenough"})[0] == 400
+    assert call("/api/auth/register", {"email": "a@b.io", "name": "Owner", "password": "short"})[0] == 400
+    code, r = call("/api/auth/register", {"email": "Owner@Corp.io", "name": "Owner", "password": "correct horse"})
+    assert code == 200 and r["user"]["role"] == "owner"
+    tok = r["token"]
+    assert call("/api/info")[1]["first_run"] is False
+    st = call("/api/state", token=tok)[1]
+    assert st["user"]["email"] == "owner@corp.io" and st["admin"] and st["login_required"]
+    assert call("/api/pair", token=tok)[1]["key"] == app.pair_key
+    code, r2 = call("/api/auth/register", {"email": "v@corp.io", "name": "Viewer", "password": "viewer pass"})
+    assert code == 200 and r2["user"]["role"] == "viewer"
+    vt = r2["token"]
+    sv = call("/api/state", token=vt)[1]
+    assert not sv["admin"] and not sv["can_edit"]
+    assert call("/api/camera", {"source": "x"}, token=vt)[0] == 403 or call("/api/camera", {"source": "x"}, token=vt)[0] == 400
+    assert call("/api/test_alert", {}, token=vt)[0] == 403                     # viewers cannot act
+    assert call("/api/users", token=vt)[0] == 403
+    users = call("/api/users", token=tok)[1]["users"]
+    vid = [u for u in users if u["email"] == "v@corp.io"][0]["id"]
+    assert call("/api/users/role", {"id": vid, "role": "admin"}, token=tok)[0] == 200
+    assert call("/api/state", token=vt)[1]["admin"]
+    assert call("/api/auth/login", {"email": "v@corp.io", "password": "nope nope"})[0] == 400
+    assert call("/api/auth/register", {"email": "v@corp.io", "name": "Dup", "password": "viewer pass"})[0] == 400
+    assert call("/api/auth/password", {"old": "viewer pass", "new": "new password 1"}, token=vt)[0] == 200
+    assert call("/api/auth/login", {"email": "v@corp.io", "password": "new password 1"})[0] == 200
+    assert call("/api/auth/logout", {}, token=vt)[0] == 200
+    assert call("/api/state", token=vt)[0] == 401                              # logged-out token is dead
+    # the database never stores the password or the raw token
+    raw = open(os.path.join(TMP, "acc", "accounts.db"), "rb").read()
+    assert b"correct horse" not in raw and tok.encode() not in raw
+    srv.shutdown()
+    app.stopping = True
+
+
 if __name__ == "__main__":
     fns = [v for k, v in sorted(globals().items()) if k.startswith("test_")]
     for fn in fns:
         fn()
         print("PASS", fn.__name__)
     print(f"\n{len(fns)} tests passed")
+

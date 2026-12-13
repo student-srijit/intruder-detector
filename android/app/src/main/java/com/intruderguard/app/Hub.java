@@ -25,6 +25,7 @@ final class Hub {
     static final CopyOnWriteArrayList<Listener> LISTENERS = new CopyOnWriteArrayList<>();
     static volatile JSONObject state;
     static volatile boolean connected;
+    static volatile Runnable authLost;                 // set by MainActivity: session expired / revoked -> show sign-in
     private static volatile int fails;
     private static final AtomicInteger users = new AtomicInteger();
     private static ScheduledExecutorService ses;
@@ -72,7 +73,7 @@ final class Hub {
     }
 
     private static void doPoll() {
-        if (Store.server().isEmpty()) return;
+        if (!Store.ready()) return;
         try {
             JSONObject s = Net.json("/api/state");
             fails = 0;
@@ -84,12 +85,25 @@ final class Hub {
             }
             fireState(s);
         } catch (Exception e) {
+            if ("HTTP 401".equals(e.getMessage())) {          // signed out remotely or session expired
+                Store.signOut();
+                state = null;
+                Runnable r = authLost;
+                if (r != null) Net.MAIN.post(r);
+                return;
+            }
             fails++;
             if (fails >= 2 && connected) {
                 connected = false;
                 fireConn(false);
             }
-            if (fails == 10 && Store.server().startsWith("http://")) rescan();   // laptop got a new IP?
+            if (fails == 6 || (fails > 6 && fails % 30 == 0)) {   // backend moved (new tunnel link / new laptop IP)? find it again by itself
+                String found = Backend.resolveBlocking(false);
+                if (found != null && !found.equals(Store.server())) {
+                    Store.setServer(found);
+                    fails = 0;
+                } else if (Store.server().startsWith("http://")) rescan();
+            }
         }
     }
 

@@ -57,10 +57,24 @@
   .rv{margin-top:6px;display:flex;gap:6px;align-items:center;flex-wrap:wrap} .rv button{padding:2px 8px;font-size:12px}
   .empty{color:var(--muted);padding:18px;text-align:center;border:1px dashed var(--line);border-radius:12px}
   footer{color:var(--muted);font-size:12px;padding:0 20px 24px}
+  #login{position:fixed;inset:0;background:radial-gradient(circle at 30% 20%,#14202c,#0b0f14);display:none;align-items:center;justify-content:center;z-index:20}
+  #login .box{width:min(380px,92vw);background:var(--panel);border:1px solid var(--line);border-radius:16px;padding:26px}
+  #login h2{margin:8px 0 2px;font-size:22px}#login p{color:var(--muted);margin:0 0 16px;font-size:13px}
+  #login input{width:100%;margin:0 0 10px;padding:11px 12px;border-radius:10px;border:1px solid var(--line);background:#18212b;color:var(--text);font-size:14px;box-sizing:border-box}
+  #login button.go{width:100%;padding:12px;border-radius:10px;border:0;background:var(--accent);color:#03202e;font-weight:700;font-size:15px;cursor:pointer}
+  #login .alt{margin-top:12px;text-align:center;font-size:13px;color:var(--muted)}#login .alt a{color:var(--accent);cursor:pointer}
+  #login .err{color:#ff6b6b;font-size:13px;min-height:18px;margin-bottom:6px}
   .toast{position:fixed;right:16px;bottom:16px;background:#1b2733;border:1px solid var(--line);padding:10px 14px;border-radius:10px;max-width:360px;display:none;z-index:9}
 </style>
 </head>
 <body>
+<div id="login"><form class="box" id="lform"><div style="font-size:34px">&#128737;</div>
+  <h2 id="ltitle">Sign in</h2><p id="lsub">Intruder Guard: AI that watches the cameras so people don't have to.</p>
+  <input id="lname" placeholder="Full name" autocomplete="name" style="display:none">
+  <input id="lemail" type="email" placeholder="Work email" autocomplete="username">
+  <input id="lpass" type="password" placeholder="Password (8+ characters)" autocomplete="current-password">
+  <div class="err" id="lerr"></div><button class="go" id="lgo" type="submit">Sign in</button>
+  <div class="alt" id="lalt"></div></form></div>
 <header>
   <div class="brand"><span class="logo">&#128737;</span>
     <div><h1>Intruder Detector</h1><p>AI that watches the cameras so people don't have to</p></div></div>
@@ -99,7 +113,11 @@ decides if it is a real threat; normal activity is filtered out so a person only
 const $ = (id) => document.getElementById(id);
 const TYPE = {restricted_zone:"Restricted-zone entry", loitering:"Loitering", after_hours:"After-hours presence",
               possible_fall:"Possible fall", unknown_person:"Unknown person"};
-let CAN_EDIT = false, LAST = null;
+let CAN_EDIT = false, LAST = null, SIGNUP = false, REGISTER = false;
+const _qt = new URLSearchParams(location.search).get("t");          // the Android app opens the console already signed in
+if (_qt) { localStorage.setItem("token", _qt); history.replaceState(null, "", location.pathname); }
+let TOKEN = localStorage.getItem("token") || "";
+const withT = (u) => TOKEN ? u + (u.includes("?") ? "&" : "?") + "t=" + encodeURIComponent(TOKEN) : u;
 const cards = new Map();
 let CAM_STREAM = null;           // this browser's own camera being pushed to the server
 
@@ -116,11 +134,34 @@ function toast(msg, ms = 4000) { const t = $("toast"); t.textContent = msg; t.st
 async function api(path, body) {
   const h = {"Content-Type": "application/json"}, ak = sessionStorage.getItem("adminKey");
   if (ak) h["X-Admin-Key"] = ak;
+  if (TOKEN) h["Authorization"] = "Bearer " + TOKEN;
   const r = await fetch(path, {method: "POST", headers: h, body: JSON.stringify(body || {})});
   const j = await r.json().catch(() => ({}));
+  if (r.status === 401 && j.login) { showLogin(); }
   if (!r.ok) throw new Error(j.error || r.statusText);
   return j;
 }
+function showLogin(first) {
+  $("login").style.display = "flex";
+  const reg = REGISTER || first;
+  $("ltitle").textContent = reg ? (first ? "Create the owner account" : "Create your account") : "Sign in";
+  $("lname").style.display = reg ? "block" : "none";
+  $("lgo").textContent = reg ? "Create account" : "Sign in";
+  $("lpass").autocomplete = reg ? "new-password" : "current-password";
+  $("lalt").replaceChildren(...(first || !SIGNUP ? [] : [reg ? el("span", {text: "Have an account? "}) : el("span", {text: "New here? "}),
+    el("a", {text: reg ? "Sign in" : "Create an account", onclick: () => { REGISTER = !REGISTER; showLogin(); }})]));
+}
+$("lform").addEventListener("submit", async (ev) => {
+  ev.preventDefault(); $("lerr").textContent = "";
+  const reg = $("lname").style.display !== "none";
+  try {
+    const r = await fetch(reg ? "/api/auth/register" : "/api/auth/login", {method: "POST", headers: {"Content-Type": "application/json"},
+      body: JSON.stringify({email: $("lemail").value, name: $("lname").value, password: $("lpass").value, device: "web"})});
+    const j = await r.json();
+    if (!r.ok) throw new Error(j.error);
+    TOKEN = j.token; localStorage.setItem("token", TOKEN); location.reload();
+  } catch (e) { $("lerr").textContent = e.message; }
+});
 
 /* ---------------- header / stats ---------------- */
 function renderTop(s) {
@@ -131,9 +172,12 @@ function renderTop(s) {
     el("span", {class: "chip " + (sys.telegram ? "ok" : "bad"), text: sys.telegram ? "Telegram alerts on" : "Telegram off (console only)"}),
     /Android/i.test(navigator.userAgent) ? el("a", {class: "chip ok", href: "intruderguard://connect?url=" + encodeURIComponent(location.origin), text: "Open in the app"}) : null,
     s.pair && s.pair.apk ? el("a", {class: "chip", href: "/app", text: "Get the Android app"}) : null,
-    s.public && !s.admin ? el("button", {text: "Host login", onclick: () => {
+    s.user ? el("span", {class: "chip ok", text: s.user.name + " | " + s.user.role}) : null,
+    s.user ? el("button", {text: "Sign out", onclick: async () => { try { await api("/api/auth/logout"); } catch (e) {}
+      localStorage.removeItem("token"); location.reload(); }}) : null,
+    s.public && !s.admin && !s.login_required ? el("button", {text: "Host login", onclick: () => {
       const k = prompt("Host key:"); if (k) { sessionStorage.setItem("adminKey", k); location.reload(); } }}) : null,
-    s.public && s.admin ? el("span", {class: "chip ok", text: "host"}) : null,
+    s.public && s.admin && !s.user ? el("span", {class: "chip ok", text: "host"}) : null,
     s.admin ? el("button", {text: "Send test alert", onclick: async () => {
       try { const r = await api("/api/test_alert"); toast(r.sent_to_telegram ? "Test alert sent to Telegram." : "Telegram is not configured: printed to the console only."); } catch (e) { toast(e.message); } }}) : null,
     !CAN_EDIT ? el("span", {class: "chip", text: "view only"}) : null].filter(Boolean));
@@ -148,7 +192,7 @@ function tile(label, value, cls = "") { return el("div", {class: "tile " + cls},
 
 /* ---------------- camera cards ---------------- */
 function buildCard(name) {
-  const img = el("img", {alt: name, src: "/video/" + encodeURIComponent(name)});
+  const img = el("img", {alt: name, src: withT("/video/" + encodeURIComponent(name))});
   const canvas = el("canvas");
   const hint = el("div", {class: "hint", text: "Click the corners of the area, then choose Restricted or Watch."});
   const stage = el("div", {class: "stage"}, [img, canvas, hint]);
@@ -297,7 +341,7 @@ function renderEvents(s) {
     const lvl = (e.alerted && e.ai_threat === "low") ? e.severity : (e.ai_threat || e.severity);
     const outcome = e.alerted ? el("span", {class: "badge sent", text: "Alert sent"})
       : e.ai_threat ? el("span", {class: "badge filtered", text: "Filtered by AI: no alert"}) : el("span", {class: "badge wait", text: "AI is checking..."});
-    const img = e.snapshot ? el("img", {src: e.snapshot, alt: "snapshot", onclick: () => window.open(e.snapshot, "_blank")}) : el("div");
+    const img = e.snapshot ? el("img", {src: withT(e.snapshot), alt: "snapshot", onclick: () => window.open(withT(e.snapshot), "_blank")}) : el("div");
     const rv = el("div", {class: "rv"}, [
       e.review === "pending" ? null : el("span", {class: "meta", text: e.review === "real" ? "Marked: real threat" : "Marked: false alarm"}),
       CAN_EDIT ? el("button", {text: "Real", onclick: () => api("/api/review", {id: e.id, review: "real"}).catch(x => toast(x.message))}) : null,
@@ -313,7 +357,14 @@ function renderEvents(s) {
 /* ---------------- poll ---------------- */
 async function tick() {
   try {
-    const s = await (await fetch("/api/state", {cache: "no-store"})).json();
+    const resp = await fetch("/api/state", {cache: "no-store", headers: TOKEN ? {"Authorization": "Bearer " + TOKEN} : {}});
+    if (resp.status === 401) {
+      if (TOKEN) { TOKEN = ""; localStorage.removeItem("token"); }
+      const inf = await (await fetch("/api/info")).json(); SIGNUP = inf.signup; showLogin(inf.first_run);
+      return setTimeout(tick, 2500);
+    }
+    $("login").style.display = "none";
+    const s = await resp.json();
     CAN_EDIT = s.can_edit; LAST = s;
     renderTop(s); renderAdd(s); renderCams(s); renderEvents(s);
   } catch (e) { /* server restarting: keep trying */ }
