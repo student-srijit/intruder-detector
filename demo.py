@@ -57,6 +57,7 @@ def main():
     ap.add_argument("--open-signup", action="store_true", help="with --login: new accounts need no owner approval")
     ap.add_argument("--closed-signup", action="store_true", help="only the owner can add people (after the first account)")
     ap.add_argument("--data-dir", default=os.environ.get("DATA_DIR", "data"), help="where accounts.db lives (survives restarts)")
+    ap.add_argument("--imgsz", type=int, default=0, help="detector input size (0 = config.yaml; 480 is faster on a CPU)")
     ap.add_argument("--no-groq", action="store_true")
     ap.add_argument("--no-browser", action="store_true")
     a = ap.parse_args()
@@ -70,15 +71,22 @@ def main():
     over = {"baseline_dir": os.path.join(a.data_dir, "baselines"), "learn_hours": 24.0 if login else 0.0,   # learned models survive restarts
             "out_dir": a.out, "model": a.model, "target_fps": a.target_fps, "after_hours_enabled": True,
             "after_hours_start": "22:00", "after_hours_end": "06:00"}
+    if a.imgsz:
+        over["imgsz"] = a.imgsz
     if a.no_groq:
         over["groq_enabled"] = False
     cfg = load_config(a.config, **over)
 
     mon = Monitor(cfg, allow_empty=True)
     accounts = Accounts(os.path.join(a.data_dir, "accounts.db"), allow_signup=not a.closed_signup,
-                                         require_approval=not a.open_signup) if login else None
+                                         require_approval=not a.open_signup,
+                        owner_email=os.environ.get("OWNER_EMAIL", "")) if login else None
     # a login (production-style) service shows only real cameras; sample clips are for the open demo console
-    app = DemoApp(mon, clips_dir=("" if login and not a.demo_clips else a.clips), public=a.public, admin_key=os.environ.get("ADMIN_KEY", ""),
+    zones_file = os.path.join(a.data_dir, "zones.json")           # kept with the other saved state (backed up in the cloud)
+    if not os.path.exists(zones_file) and os.path.exists("demo_zones.json"):
+        os.makedirs(a.data_dir, exist_ok=True)
+        shutil.copy("demo_zones.json", zones_file)
+    app = DemoApp(mon, zones_file=zones_file, clips_dir=("" if login and not a.demo_clips else a.clips), public=a.public, admin_key=os.environ.get("ADMIN_KEY", ""),
                   max_cameras=a.max_cameras, accounts=accounts, require_login=login, empty_zones=login)
     key = a.key or os.environ.get("PAIR_KEY")
     if key:

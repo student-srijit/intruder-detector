@@ -62,7 +62,8 @@ def _th(token: str) -> str:
 
 
 class Accounts:
-    def __init__(self, path: str, allow_signup: bool = True, require_approval: bool = True):
+    def __init__(self, path: str, allow_signup: bool = True, require_approval: bool = True, owner_email: str = ""):
+        self.owner_email = (owner_email or "").strip().lower()   # if set, ONLY this email can create the first (owner) account
         os.makedirs(os.path.dirname(os.path.abspath(path)), exist_ok=True)
         self.path = path
         self.allow_signup = allow_signup
@@ -114,6 +115,8 @@ class Accounts:
         if len(password or "") < 8:
             raise AuthError("Password must be at least 8 characters")
         first = self.count() == 0
+        if first and self.owner_email and email != self.owner_email:
+            raise AuthError("Only the registered owner can create the first account on this server")
         if not first and not self.allow_signup:
             raise AuthError("Sign-up is closed. Ask the owner to create your account")
         salt = secrets.token_bytes(16)

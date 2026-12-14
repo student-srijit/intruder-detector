@@ -546,6 +546,40 @@ def test_learn_normal_flags_unusual_location_speed_and_learns_from_feedback():
     assert e.status()["state"] == "learning" and e.status()["waiting_for_people"]
 
 
+def test_owner_email_lock_and_cloud_backup_staging():
+    import sqlite3
+    from intruder.accounts import Accounts, AuthError
+    from intruder.cloudsync import CloudSync
+    acc = Accounts(os.path.join(TMP, "lock", "a.db"), owner_email="Boss@Corp.io")
+    try:
+        acc.register("thief@evil.io", "Mallory", "password123")
+        assert False, "anyone could become the owner"
+    except AuthError:
+        pass
+    tok, u = acc.register("boss@corp.io", "The Boss", "password123")             # case-insensitive match
+    assert u["role"] == "owner" and tok
+    # backup staging: consistent sqlite copies + capped file sets, nothing else (no .env, no tmp files)
+    data, out = os.path.join(TMP, "sy", "data"), os.path.join(TMP, "sy", "out")
+    os.makedirs(os.path.join(data, "baselines")); os.makedirs(os.path.join(out, "snapshots"))
+    shutil_copy = __import__("shutil").copy
+    acc._db.execute("PRAGMA wal_checkpoint(TRUNCATE)")
+    shutil_copy(os.path.join(TMP, "lock", "a.db"), os.path.join(data, "accounts.db"))
+    open(os.path.join(data, "zones.json"), "w").write("{}")
+    open(os.path.join(data, ".env"), "w").write("SECRET=1")
+    open(os.path.join(data, "baselines", "cam.json"), "w").write("{}")
+    sqlite3.connect(os.path.join(out, "events.db")).execute("create table t(x)").connection.commit()
+    open(os.path.join(out, "snapshots", "a.jpg"), "wb").write(b"jpg")
+    cs = object.__new__(CloudSync)
+    cs.data_dir, cs.out_dir = data, out
+    stage = os.path.join(TMP, "sy", "stage")
+    os.makedirs(stage)
+    sig = cs._stage(stage)
+    assert set(sig) == {os.path.join("data", "accounts.db"), os.path.join("data", "zones.json"),
+                        os.path.join("data", "baselines", "cam.json"), os.path.join("out", "events.db"),
+                        os.path.join("out", "snapshots", "a.jpg")}, sorted(sig)
+    assert sqlite3.connect(os.path.join(stage, "data", "accounts.db")).execute("select count(*) from users").fetchone()[0] == 1
+
+
 def test_public_cloud_mode_guest_limits_and_admin_key():
     import json
     import threading

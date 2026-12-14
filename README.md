@@ -209,11 +209,15 @@ gate needs frontal faces ≥ ~40 px; Groq free tier is rate-limited, so calls ar
 
 ## Run in the cloud (no laptop needed)
 
+**Free and always on: Oracle Cloud "Always Free" VM** (4 ARM cores, 24 GB, own disk). Step-by-step in
+[`deploy/ORACLE.md`](deploy/ORACLE.md): create the VM, open ports 80/443, run `deploy/oracle_setup.sh`. You get an https
+link, a service that survives crashes and reboots, and state on a real disk. Nothing runs on your laptop.
+
 **Free route: Colab T4 + public link.** Open `notebooks/cloud_console_colab.ipynb` (rebuild with
 `python tools/build_cloud_notebook.py`), pick a T4 runtime, run all cells; the last one prints a public https link
 (Cloudflare quick tunnel) and the host key, and keeps running while the demo is up.
 
-**Permanent route: Hugging Face Space (Docker, CPU).** Hugging Face now requires a PRO plan for Docker Spaces. The server runs YOLO + the AI filter + Telegram alerts; cameras reach it as
+**Alternative: Hugging Face Space.** Hugging Face now requires a PRO plan ($9/month) for Gradio and Docker Spaces (only static pages are free); `python tools/deploy_hf.py` deploys there, backing the state up to a private dataset repo (`intruder/cloudsync.py`). The server runs YOLO + the AI filter + Telegram alerts; cameras reach it as
 looping demo clips or as a **device camera pushed from any phone/laptop browser** ("Use this device's camera" button,
 needs HTTPS, which Spaces provide) or the Android app. A cloud server cannot open a webcam or a LAN CCTV by itself:
 for a real site, run `run.py --cameras` on a small box on that network instead.
