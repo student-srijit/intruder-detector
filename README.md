@@ -213,6 +213,13 @@ gate needs frontal faces ≥ ~40 px; Groq free tier is rate-limited, so calls ar
 [`deploy/ORACLE.md`](deploy/ORACLE.md): create the VM, open ports 80/443, run `deploy/vm_setup.sh`. You get an https
 link, a service that survives crashes and reboots, and state on a real disk. Nothing runs on your laptop.
 
+**No cloud account at all: self-running laptop service.** `python tools/run_service.py` runs the server and a free Cloudflare
+tunnel, restarts either one if it dies or stops answering, keeps the computer awake while it runs, **publishes every new
+public link to `backend.json` on GitHub** (through the GitHub CLI, so installed apps find the service by themselves) and
+sends the link to your Telegram. `powershell -ExecutionPolicy Bypass -File tools/install_autostart.ps1` makes it start
+hidden every time you sign in to Windows (remove with `-Remove`). Logs: `logs/service.log`, `logs/server.log`. The laptop
+must be on, awake and online; closing the lid may sleep it depending on your power plan.
+
 **Students without a card: Azure for Students** ($100 credit, no credit card, college email): step-by-step in
 [`deploy/AZURE.md`](deploy/AZURE.md); the same `deploy/vm_setup.sh` works on any Ubuntu VM.
 

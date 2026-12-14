@@ -24,3 +24,5 @@ __pycache__/
 android/.gradle/
 android/build/
 data/
+logs/
+tools/bin/
