@@ -16,7 +16,7 @@ reboots, and stores accounts, learned normals, alert history and footage on its 
 3. **Open the web ports**: Instance -> Subnet -> Default security list -> *Add ingress rules*:
    source CIDR `0.0.0.0/0`, TCP, destination ports `80,443`.
 4. Send me the VM's **public IP**. I connect over SSH from your laptop and run the setup for you
-   (or do it yourself: `scp .env ubuntu@IP:~/intruder.env`, then `scp deploy/oracle_setup.sh ubuntu@IP:` and `ssh ubuntu@IP bash oracle_setup.sh`).
+   (or do it yourself: `scp .env ubuntu@IP:~/intruder.env`, then `scp deploy/vm_setup.sh ubuntu@IP:` and `ssh ubuntu@IP bash vm_setup.sh`).
 
 ## What the setup does
 Installs Python, ffmpeg and Caddy; clones this repo to `/opt/intruder-guard`; installs the dependencies (CPU PyTorch);

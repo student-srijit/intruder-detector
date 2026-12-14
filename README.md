@@ -210,8 +210,11 @@ gate needs frontal faces ≥ ~40 px; Groq free tier is rate-limited, so calls ar
 ## Run in the cloud (no laptop needed)
 
 **Free and always on: Oracle Cloud "Always Free" VM** (4 ARM cores, 24 GB, own disk). Step-by-step in
-[`deploy/ORACLE.md`](deploy/ORACLE.md): create the VM, open ports 80/443, run `deploy/oracle_setup.sh`. You get an https
+[`deploy/ORACLE.md`](deploy/ORACLE.md): create the VM, open ports 80/443, run `deploy/vm_setup.sh`. You get an https
 link, a service that survives crashes and reboots, and state on a real disk. Nothing runs on your laptop.
+
+**Students without a card: Azure for Students** ($100 credit, no credit card, college email): step-by-step in
+[`deploy/AZURE.md`](deploy/AZURE.md); the same `deploy/vm_setup.sh` works on any Ubuntu VM.
 
 **Free route: Colab T4 + public link.** Open `notebooks/cloud_console_colab.ipynb` (rebuild with
 `python tools/build_cloud_notebook.py`), pick a T4 runtime, run all cells; the last one prints a public https link

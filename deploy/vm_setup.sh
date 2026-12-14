@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
-# Intruder Guard: one-shot setup for an Oracle Cloud "Always Free" Ubuntu VM (ARM Ampere A1 or x86).
-#   1. (optional) from your laptop:  scp .env ubuntu@<VM-IP>:~/intruder.env      <- your Groq / OpenRouter / Telegram keys
-#   2. on the VM:                    bash oracle_setup.sh
+# Intruder Guard: one-shot setup for any Ubuntu VM (Azure for Students, Oracle Always Free, ...; ARM or x86).
+#   1. (optional) from your laptop:  scp .env <user>@<VM-IP>:~/intruder.env      <- your Groq / OpenRouter / Telegram keys
+#   2. on the VM:                    bash vm_setup.sh
 # Installs the service (auto-starts at boot, restarts if it crashes), HTTPS with a real certificate on
 # https://<ip-with-dashes>.sslip.io (no domain or account needed), and keeps all state on the VM's disk.
 set -euo pipefail
@@ -9,24 +9,27 @@ REPO="https://github.com/student-srijit/intruder-detector"
 APP=/opt/intruder-guard
 STATE=/var/lib/intruder-guard
 say() { printf '\n\033[1;36m== %s\033[0m\n' "$*"; }
-if [ "$(id -u)" -eq 0 ]; then echo "Run this as the normal user (ubuntu), not root."; exit 1; fi
+if [ "$(id -u)" -eq 0 ]; then echo "Run this as the normal user of the VM (azureuser / ubuntu), not root."; exit 1; fi
 
 say "1/7 packages"
-sudo apt-get update -y
-sudo DEBIAN_FRONTEND=noninteractive apt-get install -y python3 python3-venv python3-pip git ffmpeg curl gpg \
+APT="sudo apt-get -o DPkg::Lock::Timeout=600"      # a fresh VM is still running its own updates: wait for the apt lock
+$APT update -y
+sudo DEBIAN_FRONTEND=noninteractive $APT install -y python3 python3-venv python3-pip git ffmpeg curl gpg \
     libgl1 libglib2.0-0 debian-keyring debian-archive-keyring apt-transport-https
 if ! command -v caddy >/dev/null; then
   curl -1sLf 'https://dl.cloudsmith.io/public/caddy/stable/gpg.key' | sudo gpg --dearmor -o /usr/share/keyrings/caddy-stable-archive-keyring.gpg
   curl -1sLf 'https://dl.cloudsmith.io/public/caddy/stable/debian.deb.txt' | sudo tee /etc/apt/sources.list.d/caddy-stable.list >/dev/null
-  sudo apt-get update -y
-  sudo DEBIAN_FRONTEND=noninteractive apt-get install -y caddy
+  $APT update -y
+  sudo DEBIAN_FRONTEND=noninteractive $APT install -y caddy
 fi
 
 say "2/7 firewall on the VM (ports 80 and 443)"
-for p in 80 443; do
-  sudo iptables -C INPUT -p tcp --dport "$p" -j ACCEPT 2>/dev/null || sudo iptables -I INPUT 1 -p tcp --dport "$p" -j ACCEPT
-done
-if [ -d /etc/iptables ]; then sudo sh -c 'iptables-save > /etc/iptables/rules.v4'; fi
+if command -v iptables >/dev/null; then              # Oracle images block them by default; Azure images do not
+  for p in 80 443; do
+    sudo iptables -C INPUT -p tcp --dport "$p" -j ACCEPT 2>/dev/null || sudo iptables -I INPUT 1 -p tcp --dport "$p" -j ACCEPT
+  done
+  if [ -d /etc/iptables ]; then sudo sh -c 'iptables-save > /etc/iptables/rules.v4'; fi
+fi
 
 say "3/7 code"
 sudo mkdir -p "$APP" "$STATE/data" "$STATE/out" "$STATE/ultralytics"
@@ -55,6 +58,7 @@ chmod 600 "$APP/.env"
 grep -q '^GROQ_API_KEY=' "$APP/.env" || echo "note: no GROQ_API_KEY in .env: AI checks stay off until you add one (nano $APP/.env, then: sudo systemctl restart intruder-guard)"
 
 say "6/7 service"
+IMGSZ=0; [ "$(nproc)" -le 2 ] && IMGSZ=480           # a small 2-core VM: faster detector input size
 sudo tee /etc/systemd/system/intruder-guard.service >/dev/null <<UNIT
 [Unit]
 Description=Intruder Guard
@@ -65,7 +69,7 @@ Wants=network-online.target
 User=$USER
 WorkingDirectory=$APP
 Environment=PORT=7860 INTRUDER_PUBLIC=1 PYTHONIOENCODING=utf-8 PYTHONUNBUFFERED=1 YOLO_CONFIG_DIR=$STATE/ultralytics
-ExecStart=$APP/venv/bin/python -u demo.py --public --login --no-browser --keep --target-fps 8 --max-cameras 8 --out $STATE/out --data-dir $STATE/data
+ExecStart=$APP/venv/bin/python -u demo.py --public --login --no-browser --keep --target-fps 8 --max-cameras 8 --imgsz $IMGSZ --out $STATE/out --data-dir $STATE/data
 Restart=always
 RestartSec=5
 
