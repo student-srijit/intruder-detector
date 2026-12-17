@@ -150,6 +150,7 @@ class Service:
         self.local_fails = self.public_fails = 0
         self.t_local = self.t_public = 0.0
         self.server_started = 0.0
+        self.tunnel_started = 0.0
 
     # ---------- processes ----------
     def start_server(self):
@@ -164,8 +165,9 @@ class Service:
 
     def start_tunnel(self):
         self.url, self.public_fails = "", 0
+        self.tunnel_started = time.time()
         exe = find_cloudflared()
-        self.tunnel = subprocess.Popen([exe, "tunnel", "--no-autoupdate", "--url", f"http://127.0.0.1:{self.a.port}"],
+        self.tunnel = subprocess.Popen([exe, "tunnel", "--no-autoupdate", "--protocol", "http2", "--url", f"http://127.0.0.1:{self.a.port}"],
                                        stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, errors="ignore",
                                        creationflags=NO_WINDOW)
         log(f"tunnel started (pid {self.tunnel.pid})")
@@ -195,7 +197,7 @@ class Service:
             log(f"server exited ({self.server.returncode}); restarting")
             time.sleep(2)
             self.start_server()
-        elif now - self.t_local > 20 and now - self.server_started > 60:
+        elif now - self.t_local > 20 and now - self.server_started > 180:
             self.t_local = now
             self.local_fails = 0 if probe(f"http://127.0.0.1:{self.a.port}") else self.local_fails + 1
             if self.local_fails >= 3:
@@ -215,7 +217,7 @@ class Service:
             self.public_fails = 0 if ok else self.public_fails + 1
             if ok and self.url != self.published:
                 self.on_new_link()
-            elif self.public_fails >= 4 and internet_ok():
+            elif self.public_fails >= 4 and now - self.tunnel_started > 240 and internet_ok():   # slow back-off: Cloudflare rate-limits new quick tunnels
                 log("public link stopped answering; opening a new tunnel")
                 self.stop(self.tunnel)
                 self.start_tunnel()

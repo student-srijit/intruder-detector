@@ -1,0 +1,146 @@
+{
+  "date": "2026-12-17T14:40:52",
+  "model": "yolov8n.pt",
+  "imgsz": 640,
+  "conf": 0.35,
+  "analysed_fps": 8.0,
+  "device": "cpu",
+  "clips": [
+    {
+      "clip": "NORMAL_scientist_corridor_4747",
+      "kind": "normal",
+      "frames": 99,
+      "seconds": 13.2,
+      "person_frames": 100.0,
+      "tracks": 1,
+      "ms_per_frame": 249.9,
+      "res": "1280x720"
+    },
+    {
+      "clip": "NORMAL_workers_hallway_23696",
+      "kind": "normal",
+      "frames": 120,
+      "seconds": 14.4,
+      "person_frames": 100.0,
+      "tracks": 3,
+      "ms_per_frame": 279.8,
+      "res": "1280x720"
+    },
+    {
+      "clip": "balaclava_steals_from_car_31363",
+      "kind": "intruder",
+      "frames": 128,
+      "seconds": 16.0,
+      "person_frames": 91.4,
+      "tracks": 1,
+      "ms_per_frame": 340.0,
+      "res": "1280x720"
+    },
+    {
+      "clip": "hacker_data_center_24036",
+      "kind": "intruder",
+      "frames": 122,
+      "seconds": 14.6,
+      "person_frames": 86.1,
+      "tracks": 2,
+      "ms_per_frame": 327.2,
+      "res": "1280x720"
+    },
+    {
+      "clip": "thief_blocks_cctv_23704",
+      "kind": "intruder",
+      "frames": 217,
+      "seconds": 26.0,
+      "person_frames": 87.6,
+      "tracks": 6,
+      "ms_per_frame": 212.1,
+      "res": "1280x720"
+    },
+    {
+      "clip": "thief_car_door_23152",
+      "kind": "intruder",
+      "frames": 183,
+      "seconds": 24.4,
+      "person_frames": 38.3,
+      "tracks": 14,
+      "ms_per_frame": 269.9,
+      "res": "1280x720"
+    },
+    {
+      "clip": "thief_peeking_31375",
+      "kind": "intruder",
+      "frames": 92,
+      "seconds": 11.5,
+      "person_frames": 32.6,
+      "tracks": 5,
+      "ms_per_frame": 274.3,
+      "res": "1280x720"
+    },
+    {
+      "clip": "thief_steals_purse_street_31359",
+      "kind": "intruder",
+      "frames": 61,
+      "seconds": 7.6,
+      "person_frames": 100.0,
+      "tracks": 1,
+      "ms_per_frame": 274.9,
+      "res": "1280x720"
+    },
+    {
+      "clip": "thief_surprised_by_police_31376",
+      "kind": "intruder",
+      "frames": 117,
+      "seconds": 14.6,
+      "person_frames": 94.0,
+      "tracks": 2,
+      "ms_per_frame": 266.1,
+      "res": "1280x720"
+    },
+    {
+      "clip": "thief_window_31379",
+      "kind": "intruder",
+      "frames": 101,
+      "seconds": 12.6,
+      "person_frames": 62.4,
+      "tracks": 6,
+      "ms_per_frame": 248.1,
+      "res": "1280x720"
+    },
+    {
+      "clip": "two_thieves_data_center_23703",
+      "kind": "intruder",
+      "frames": 227,
+      "seconds": 27.2,
+      "person_frames": 67.0,
+      "tracks": 3,
+      "ms_per_frame": 225.1,
+      "res": "1280x720"
+    }
+  ],
+  "learn_normal": [
+    {
+      "scene": "NORMAL_scientist_corridor_4747",
+      "learn_person_seconds": 26.0,
+      "state": "armed",
+      "held_out_genuine_events": 0,
+      "unusual_spot_flagged": [
+        "unusual_location"
+      ],
+      "running_flagged": [
+        "unusual_speed"
+      ]
+    },
+    {
+      "scene": "NORMAL_workers_hallway_23696",
+      "learn_person_seconds": 34.9,
+      "state": "armed",
+      "held_out_genuine_events": 0,
+      "unusual_spot_flagged": [
+        "unusual_location"
+      ],
+      "running_flagged": [
+        "unusual_speed"
+      ]
+    }
+  ]
+}
